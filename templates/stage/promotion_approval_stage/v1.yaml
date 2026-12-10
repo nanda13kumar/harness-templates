@@ -1,0 +1,33 @@
+# Reusable approval stage: a human sign-off before a build is promoted to the next environment.
+# Approvers come from a user group, never from the pipeline author. Contract with the pipeline: variables
+# app_name and app_version.
+template:
+  name: Promotion Approval
+  identifier: promotion_approval_stage
+  versionLabel: v1
+  type: Stage
+  tags:
+    category: governance
+  spec:
+    type: Approval
+    spec:
+      execution:
+        steps:
+          - step:
+              type: HarnessApproval
+              name: Approve Promotion
+              identifier: Approve_Promotion
+              timeout: 1h        # Harness expires a waiting approval after 60 min regardless; approve promptly
+              spec:
+                approvalMessage: >-
+                  Promote <+pipeline.variables.app_name> <+pipeline.variables.app_version>
+                  (build <+pipeline.sequenceId>) from dev to the release environment? Dev deployment and scans passed.
+                includePipelineExecutionHistory: true
+                isAutoRejectEnabled: false
+                approvers:
+                  userGroups:
+                    - account.Release_Managers
+                  minimumCount: 1
+                  # Demo: one person plays every role. In production set true (no approving your own run).
+                  disallowPipelineExecutor: false
+                approverInputs: []

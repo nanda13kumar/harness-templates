@@ -1,0 +1,156 @@
+{
+  "catalog": {
+    "templates": {
+      "account.main_promotion_pipeline": {
+        "type": "Pipeline",
+        "approved_versions": [
+          "v1"
+        ],
+        "deprecated_versions": [
+
+        ]
+      },
+      "account.pr_preview_pipeline": {
+        "type": "Pipeline",
+        "approved_versions": [
+          "v1"
+        ],
+        "deprecated_versions": [
+
+        ]
+      },
+      "account.ci_build_scan_stage": {
+        "type": "Stage",
+        "approved_versions": [
+          "v1"
+        ],
+        "deprecated_versions": [
+
+        ]
+      },
+      "account.deploy_k8s_stage": {
+        "type": "Stage",
+        "approved_versions": [
+          "v1"
+        ],
+        "deprecated_versions": [
+
+        ]
+      },
+      "account.promotion_approval_stage": {
+        "type": "Stage",
+        "approved_versions": [
+          "v1"
+        ],
+        "deprecated_versions": [
+
+        ]
+      },
+      "account.buildx_prepare": {
+        "type": "Step",
+        "approved_versions": [
+          "v1"
+        ],
+        "deprecated_versions": [
+
+        ]
+      },
+      "account.canary_verification_gate": {
+        "type": "Step",
+        "approved_versions": [
+          "v1"
+        ],
+        "deprecated_versions": [
+
+        ]
+      },
+      "account.http_smoke_test": {
+        "type": "Step",
+        "approved_versions": [
+          "v1"
+        ],
+        "deprecated_versions": [
+
+        ]
+      },
+      "account.maven_unit_tests": {
+        "type": "Step",
+        "approved_versions": [
+          "v1"
+        ],
+        "deprecated_versions": [
+
+        ]
+      },
+      "account.multiarch_docker_build_push": {
+        "type": "Step",
+        "approved_versions": [
+          "v2"
+        ],
+        "deprecated_versions": [
+
+        ]
+      },
+      "account.opa_governance_gate": {
+        "type": "Step",
+        "approved_versions": [
+          "v2"
+        ],
+        "deprecated_versions": [
+
+        ]
+      },
+      "account.publish_app_urls": {
+        "type": "Step",
+        "approved_versions": [
+          "v1"
+        ],
+        "deprecated_versions": [
+
+        ]
+      },
+      "account.stash_scan_config": {
+        "type": "Step",
+        "approved_versions": [
+          "v1"
+        ],
+        "deprecated_versions": [
+
+        ]
+      },
+      "account.temp_namespace_prepare": {
+        "type": "Step",
+        "approved_versions": [
+          "v1"
+        ],
+        "deprecated_versions": [
+
+        ]
+      },
+      "account.trivy_image_scan": {
+        "type": "Step",
+        "approved_versions": [
+          "v1"
+        ],
+        "deprecated_versions": [
+
+        ]
+      },
+      "account.pipeline_policy_gate": {
+        "type": "Step",
+        "approved_versions": [
+          "v1"
+        ],
+        "deprecated_versions": [
+
+        ]
+      }
+    },
+    "exemptions": {
+      "account_golden_pipeline": {
+        "reason": "Reference pipeline for the golden-v2 plan; still uses an inline CI stage built from step templates. Migrate to account.main_promotion_pipeline or retire.",
+        "expires": "2027-03-31T00:00:00Z"
+      }
+    }
+  }
+}

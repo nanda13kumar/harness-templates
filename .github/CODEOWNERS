@@ -1,0 +1,5 @@
+# Platform team owns everything in this repo. Turn on "Require review from Code Owners" in branch protection
+# for main and release/*, so no template or policy changes without a platform review.
+*                       @nanda13kumar
+/policies/              @nanda13kumar
+/templates/             @nanda13kumar

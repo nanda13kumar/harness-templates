@@ -1,0 +1,20 @@
+# Validates every change to the templates repo: template hygiene + policy unit tests + fixture pipelines.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main, release/**]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Template hygiene (paths, catalog, pinned nested refs)
+        run: ruby scripts/validate-templates.rb
+      - uses: open-policy-agent/setup-opa@v2
+        with:
+          version: 1.23.0
+      - name: Policy unit tests and fixture pipelines
+        run: scripts/test-policies.sh

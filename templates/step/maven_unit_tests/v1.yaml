@@ -1,0 +1,24 @@
+# Reusable CI step: run the Maven unit tests of the app in a container and publish the JUnit results
+# (they appear in the Tests tab). The pipeline fails here, before any image is built or pushed.
+template:
+  name: Maven Unit Tests
+  identifier: maven_unit_tests
+  versionLabel: v1
+  type: Step
+  tags:
+    category: test
+  spec:
+    type: Run
+    timeout: 10m
+    spec:
+      connectorRef: account.nanda13kumar_dockerhub
+      image: maven:3.9.11-eclipse-temurin-21
+      shell: Sh
+      command: |
+        cd app
+        mvn -B test
+      reports:
+        type: JUnit
+        spec:
+          paths:
+            - app/target/surefire-reports/*.xml

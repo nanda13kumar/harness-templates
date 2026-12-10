@@ -1,0 +1,102 @@
+# Reusable CD step: create (or reuse) the temporary namespace for one pull request, and enforce the
+# per-team quota. Runs on the delegate, so it uses the delegate's own Kubernetes permissions.
+#
+# Rules (the user's brief):
+#   - name is passed in by the pipeline and must start with temp-<team>-  (so this step can never be
+#     pointed at a real namespace such as kube-system)
+#   - a team may hold at most MAX_NAMESPACES (3) temp namespaces: a NEW pull request deletes the oldest
+#   - a new push to an existing pull request reuses its namespace (and does NOT extend its lifetime)
+#   - every temp namespace expires TTL_DAYS (7) after creation; the temp-ns-reaper CronJob deletes it
+#     (k8s/ops/temp-namespace-reaper.yaml)
+# The script is unit-tested against a fake kubectl: scripts/test-temp-namespaces.sh
+template:
+  name: Temp Namespace Prepare
+  identifier: temp_namespace_prepare
+  versionLabel: v1
+  type: Step
+  tags:
+    category: environment
+  spec:
+    type: ShellScript
+    timeout: 5m
+    spec:
+      shell: Bash
+      onDelegate: true
+      source:
+        type: Inline
+        spec:
+          script: |
+            set -euo pipefail
+            NAMESPACE="${NAMESPACE:?NAMESPACE is required}"
+            TEAM="${TEAM:?TEAM is required}"
+            APP="${APP:?APP is required}"
+            PR="${PR:?PR is required}"
+            MAX="${MAX_NAMESPACES:-3}"
+            TTL_DAYS="${TTL_DAYS:-7}"
+
+            # --- guard rails: only ever touch temp-<team>-* namespaces -------------------------------
+            if [[ ! "${NAMESPACE}" =~ ^temp-[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || [ "${#NAMESPACE}" -gt 63 ]; then
+              echo "REFUSING: '${NAMESPACE}' is not a valid temp namespace name"; exit 1
+            fi
+            case "${NAMESPACE}" in "temp-${TEAM}-"*) ;; *) echo "REFUSING: '${NAMESPACE}' must start with temp-${TEAM}-"; exit 1;; esac
+
+            # --- same pull request again (synchronize / reopen): reuse the namespace -----------------
+            if kubectl get namespace "${NAMESPACE}" -o name >/dev/null 2>&1; then
+              if ! kubectl get namespace -l "harness-demo/temp=true,harness-demo/team=${TEAM}" -o name | grep -qx "namespace/${NAMESPACE}"; then
+                echo "REFUSING: ${NAMESPACE} exists but is not a temp namespace of team ${TEAM}"; exit 1
+              fi
+              echo "Reusing ${NAMESPACE} (its 7-day lifetime keeps counting from the first deployment)"
+              exit 0
+            fi
+
+            # --- new pull request: make room first (oldest namespaces of this team go) ---------------
+            TEAM_NS=()
+            while IFS= read -r LINE; do
+              [ -n "${LINE}" ] && TEAM_NS+=("${LINE}")
+            done < <(kubectl get namespace -l "harness-demo/temp=true,harness-demo/team=${TEAM}" \
+              --field-selector status.phase=Active --sort-by=.metadata.creationTimestamp -o name)
+            COUNT=${#TEAM_NS[@]}
+            echo "Team ${TEAM} has ${COUNT} active temp namespace(s); limit is ${MAX}"
+            IDX=0
+            while [ "${COUNT}" -ge "${MAX}" ]; do
+              OLDEST="${TEAM_NS[${IDX}]}"
+              echo "Quota reached: deleting the oldest namespace ${OLDEST}"
+              kubectl delete "${OLDEST}" --wait=false
+              IDX=$((IDX + 1)); COUNT=$((COUNT - 1))
+            done
+
+            # --- create the new one, with the labels the quota and the reaper rely on -----------------
+            EXPIRES=$(( $(date +%s) + TTL_DAYS * 86400 ))
+            kubectl apply -f - <<YAML
+            apiVersion: v1
+            kind: Namespace
+            metadata:
+              name: ${NAMESPACE}
+              labels:
+                harness-demo/temp: "true"
+                harness-demo/team: "${TEAM}"
+                harness-demo/app: "${APP}"
+                harness-demo/pr: "${PR}"
+              annotations:
+                harness-demo/expires-epoch: "${EXPIRES}"
+            YAML
+            echo "Created ${NAMESPACE}; it expires at $(date -u -d "@${EXPIRES}" '+%Y-%m-%d %H:%M UTC')"
+      environmentVariables:
+        - name: NAMESPACE
+          type: String
+          value: <+input>
+        - name: TEAM
+          type: String
+          value: <+input>
+        - name: APP
+          type: String
+          value: <+input>
+        - name: PR
+          type: String
+          value: <+input>
+        - name: MAX_NAMESPACES
+          type: String
+          value: <+input>.default(3)
+        - name: TTL_DAYS
+          type: String
+          value: <+input>.default(7)

@@ -1,0 +1,142 @@
+# Reusable CI stage: unit tests -> multi-arch image build (Ubuntu + CentOS in parallel) -> Trivy scan of both
+# images. FAILS on any failed test or any CRITICAL finding, so nothing downstream (deploy, PR merge) can
+# proceed without a clean scan. There is no input that skips the scan.
+#
+# WHERE it runs is decided once, here: the Docker runtime = the local runner on the Mac
+# (scripts/local-runner.sh start). To move every pipeline to Harness Cloud, change platform/runtime below
+# and publish v2.
+#
+# Contract with the pipeline using it: pipeline variable `app_name` (image tag prefix).
+# Image tag: <app_name>-<pipeline sequence number>-<os>   e.g. account-delegate-demo-12-ubuntu
+template:
+  name: CI Build and Scan
+  identifier: ci_build_scan_stage
+  versionLabel: v1
+  type: Stage
+  tags:
+    category: ci
+  spec:
+    type: CI
+    spec:
+      cloneCodebase: true
+      # Folder shared by the container steps. On the local runner it is a real folder on the Mac, so it
+      # must be writable there (hence /tmp). The scanners read their exception list from it.
+      sharedPaths:
+        - /tmp/scan-config
+      platform:
+        os: MacOS
+        arch: Arm64
+      runtime:
+        type: Docker
+        spec: {}
+      execution:
+        steps:
+          # Governance first: fail fast, before any build minute is spent, if the repo's pipelines bypass the templates
+          - step:
+              name: Pipeline Policy Gate
+              identifier: Pipeline_Policy_Gate
+              template:
+                templateRef: account.pipeline_policy_gate
+                versionLabel: v1
+          - step:
+              name: Unit Tests
+              identifier: Unit_Tests
+              template:
+                templateRef: account.maven_unit_tests
+                versionLabel: v1
+          - step:
+              name: Stash Scan Config
+              identifier: Stash_Scan_Config
+              template:
+                templateRef: account.stash_scan_config
+                versionLabel: v1
+                templateInputs:
+                  type: Run
+                  spec:
+                    envVariables:
+                      SCAN_CONFIG_DIR: /tmp/scan-config
+          # One-time QEMU + builder + registry login, so the parallel builds below can't race each other
+          - step:
+              name: Prepare Buildx
+              identifier: Prepare_Buildx
+              template:
+                templateRef: account.buildx_prepare
+                versionLabel: v1
+                templateInputs:
+                  type: Run
+                  spec:
+                    envVariables:
+                      BUILDER: multiarch
+                      QEMU_ARCHS: arm64,amd64
+                      REGISTRY_USER: nanda13kumar
+                      REGISTRY_PASSWORD: <+secrets.getValue("account.harness_demo_account_dockerhub")>
+          - parallel:
+              - step:
+                  name: Build and Push Ubuntu
+                  identifier: Build_and_Push_Ubuntu
+                  template:
+                    templateRef: account.multiarch_docker_build_push
+                    versionLabel: v2
+                    templateInputs:
+                      type: Run
+                      spec:
+                        envVariables:
+                          IMAGE: docker.io/nanda13kumar/demo-service
+                          TAG: <+pipeline.variables.app_name>-<+pipeline.sequenceId>
+                          TARGET: ubuntu
+                          PLATFORMS: linux/amd64,linux/arm64
+                          CONTEXT: app
+                          MVN_ARGS: "-DskipTests"
+                          BUILDER: multiarch
+                          CACHE_REF: docker.io/nanda13kumar/demo-service:buildcache
+              - step:
+                  name: Build and Push CentOS
+                  identifier: Build_and_Push_CentOS
+                  template:
+                    templateRef: account.multiarch_docker_build_push
+                    versionLabel: v2
+                    templateInputs:
+                      type: Run
+                      spec:
+                        envVariables:
+                          IMAGE: docker.io/nanda13kumar/demo-service
+                          TAG: <+pipeline.variables.app_name>-<+pipeline.sequenceId>
+                          TARGET: centos
+                          PLATFORMS: linux/amd64,linux/arm64
+                          CONTEXT: app
+                          MVN_ARGS: "-DskipTests"
+                          BUILDER: multiarch
+                          CACHE_REF: docker.io/nanda13kumar/demo-service:buildcache
+          - parallel:
+              - step:
+                  name: Trivy Scan Ubuntu
+                  identifier: Trivy_Scan_Ubuntu
+                  template:
+                    templateRef: account.trivy_image_scan
+                    versionLabel: v1
+                    templateInputs:
+                      type: AquaTrivy
+                      spec:
+                        target:
+                          variant: <+pipeline.variables.app_name>-<+pipeline.sequenceId>-ubuntu
+                        advanced:
+                          args:
+                            cli: "--ignorefile /tmp/scan-config/.trivyignore"
+                        image:
+                          tag: <+pipeline.variables.app_name>-<+pipeline.sequenceId>-ubuntu
+              - step:
+                  name: Trivy Scan CentOS
+                  identifier: Trivy_Scan_CentOS
+                  template:
+                    templateRef: account.trivy_image_scan
+                    versionLabel: v1
+                    templateInputs:
+                      type: AquaTrivy
+                      spec:
+                        target:
+                          variant: <+pipeline.variables.app_name>-<+pipeline.sequenceId>-centos
+                        advanced:
+                          args:
+                            cli: "--ignorefile /tmp/scan-config/.trivyignore"
+                        image:
+                          tag: <+pipeline.variables.app_name>-<+pipeline.sequenceId>-centos

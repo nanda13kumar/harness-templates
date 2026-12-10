@@ -1,0 +1,402 @@
+# LIVE: account-golden-pipeline - the "Golden Pipeline" for the enterprise demo, built in the ACCOUNT-level
+# project (default / default_project) and deployed through the account delegate "harness-delegate".
+# Baseline for comparison: account-delegate-demo (simple Build -> Deploy).
+#
+# Flow:  CI (matrix build, test intelligence, STO scan)  ->  Staging + Release_Managers approval
+#        ->  Production canary, matrix across two "regions", verification gate, automatic rollback.
+#
+# What is LIVE vs REFERENCE (this account: one minikube cluster, free plan, no CV/SRM license):
+#   - LIVE here:      matrix, cache + test intelligence, STO/Trivy gate, staging + approval, canary x2 regions
+#                     (two namespaces), custom verification gate, auto-rollback, OPA policies enforced by an
+#                     in-pipeline gate (real OPA, same Rego).
+#   - REFERENCE only: Harness-platform policy sets (403: paid license), real two-cluster prod, Kubernetes
+#                     build pods, OIDC/IRSA, Verify with Prometheus, custom Harness roles.
+#                     See golden/reference/ and golden/README.md.
+pipeline:
+  name: account-golden-pipeline
+  identifier: team_c_inline_build
+  projectIdentifier: default_project
+  orgIdentifier: default
+  description: Golden pipeline - governed build, staging approval, two-region production canary with auto-rollback
+  tags:
+    # Opt-in marker: the demo OPA policy set only governs pipelines tagged policy=golden, so the baseline
+    # pipelines keep working. In a real rollout the policy set applies to every pipeline.
+    policy: golden
+    app: golden-demo-service
+  # false on purpose: running a single stage (e.g. only Production) would skip the scan and the approval.
+  # OPA policy 1 denies governed pipelines that turn this on.
+  allowStageExecutions: false
+  properties:
+    ci:
+      codebase:
+        connectorRef: account.Github
+        repoName: nanda13kumar/harness-demo
+        build: <+input>
+  variables:
+    # Fixed per pipeline
+    - name: app_name
+      type: String
+      description: Kubernetes app name (deployment, service, ingress) and image-tag prefix
+      required: true
+      value: golden-demo-service
+    - name: delegate_scope
+      type: String
+      description: Scope of the delegate that deploys (reported by GET /)
+      required: true
+      value: account
+    - name: delegate_name
+      type: String
+      description: Delegate that deploys (reported by GET /)
+      required: true
+      value: harness-delegate
+    # Chosen at run time. release_version is checked by OPA policy 2 (must be semver or a commit SHA,
+    # never "latest"), because the image tag is <release_version>-<build #>-<os>.
+    - name: release_version
+      type: String
+      description: Semantic version of this release, e.g. 1.0.0 (OPA rejects "latest" and non-semver)
+      required: true
+      value: <+input>.default(1.0.0)
+    - name: os_variant
+      type: String
+      description: Image variant to deploy (both are always built)
+      required: true
+      value: <+input>.default(ubuntu).allowedValues(ubuntu,centos)
+    # Failure injection for the demo. Non-zero values make the new (canary) pods misbehave.
+    - name: chaos_error_rate
+      type: String
+      description: Fraction of requests the NEW release answers with HTTP 500 (0 = healthy, 1 = always fail)
+      required: true
+      value: <+input>.default(0)
+    - name: chaos_latency_ms
+      type: String
+      description: Artificial latency in ms added by the NEW release (0 = none)
+      required: true
+      value: <+input>.default(0)
+  stages:
+    # =========================================================================================== STAGE 1
+    # CI: build, intelligence and security. There is deliberately NO switch to skip the scan: OPA policy 1
+    # denies the pipeline if the STO step is missing, conditional or ignorable.
+    - stage:
+        name: Build Intelligence and Security
+        identifier: Build
+        description: Test intelligence, matrix build and push, Trivy scan that fails on CRITICAL
+        type: CI
+        spec:
+          cloneCodebase: true
+          platform:
+            os: Linux
+            arch: Amd64
+          runtime:
+            type: Cloud            # hosted ephemeral VMs. REFERENCE: Kubernetes build pods (golden/reference/pipeline.yaml)
+            spec: {}
+          # Cache Intelligence: restores/saves detected dependency caches (Maven) between runs
+          caching:
+            enabled: true
+          execution:
+            steps:
+              # Governance gate FIRST, before any compute is spent: real OPA, same .rego files as golden/policies.
+              # LIVE stand-in for Harness Policy as Code (needs a paid license; see golden/README.md).
+              # Failure Mode 1: run with release_version=latest, or from a branch that removes the scan.
+              - step:
+                  name: OPA Governance Gate
+                  identifier: OPA_Governance_Gate
+                  template:
+                    templateRef: account.opa_governance_gate
+                    versionLabel: v2
+                    templateInputs:
+                      type: Run
+                      spec:
+                        envVariables:
+                          PIPELINE_FILE: .harness/projects/default_project/pipelines/account-golden-pipeline.yaml
+                          POLICY_DIR: golden/policies
+                          RELEASE_VERSION: <+pipeline.variables.release_version>
+              # Test Intelligence: runs only the tests impacted by the change (first run runs all of them)
+              - step:
+                  type: RunTests
+                  name: Test Intelligence
+                  identifier: Test_Intelligence
+                  spec:
+                    connectorRef: account.nanda13kumar_dockerhub
+                    image: maven:3.9.11-eclipse-temurin-21
+                    language: Java
+                    buildTool: Maven
+                    args: -f app/pom.xml test
+                    packages: com.example.demo
+                    runOnlySelectedTests: true
+                    reports:
+                      type: JUnit
+                      spec:
+                        paths:
+                          - app/target/surefire-reports/*.xml
+              - step:
+                  name: Prepare Buildx
+                  identifier: Prepare_Buildx
+                  template:
+                    templateRef: account.buildx_prepare
+                    versionLabel: v1
+                    templateInputs:
+                      type: Run
+                      spec:
+                        envVariables:
+                          BUILDER: multiarch
+                          QEMU_ARCHS: arm64,amd64
+                          REGISTRY_USER: nanda13kumar
+                          # No hardcoded credentials in YAML: a secret REFERENCE. REFERENCE design: OIDC/IRSA to ECR/GAR
+                          REGISTRY_PASSWORD: <+secrets.getValue("account.harness_demo_account_dockerhub")>
+              # Matrix strategy: one build per OS variant, 2 at a time (maxConcurrency)
+              - step:
+                  name: Build and Push
+                  identifier: Build_and_Push
+                  strategy:
+                    matrix:
+                      target:
+                        - ubuntu
+                        - centos
+                      maxConcurrency: 2
+                  template:
+                    templateRef: account.multiarch_docker_build_push
+                    versionLabel: v2
+                    templateInputs:
+                      type: Run
+                      spec:
+                        envVariables:
+                          IMAGE: docker.io/nanda13kumar/demo-service
+                          # Immutable tag: <semver>-<build #>-<os>  (policy 2 forbids latest / unversioned tags)
+                          TAG: <+pipeline.variables.release_version>-<+pipeline.sequenceId>
+                          TARGET: <+matrix.target>
+                          PLATFORMS: linux/amd64,linux/arm64
+                          CONTEXT: app
+                          MVN_ARGS: "-DskipTests"
+                          BUILDER: multiarch
+                          CACHE_REF: docker.io/nanda13kumar/demo-service:buildcache
+              # STO scan, inline on purpose (policy 1 inspects it) with a hard failure threshold
+              - step:
+                  type: AquaTrivy
+                  name: Trivy Scan
+                  identifier: Trivy_Scan
+                  strategy:
+                    matrix:
+                      target:
+                        - ubuntu
+                        - centos
+                      maxConcurrency: 2
+                  spec:
+                    mode: orchestration
+                    config: default
+                    target:
+                      type: container
+                      detection: manual
+                      name: nanda13kumar/demo-service
+                      variant: <+pipeline.variables.release_version>-<+pipeline.sequenceId>-<+matrix.target>
+                    advanced:
+                      log:
+                        level: info
+                      fail_on_severity: critical        # any CRITICAL finding fails the build (Harness enum is lowercase)
+                      args:
+                        cli: "--ignorefile /harness/.trivyignore"   # time-boxed, expiring exceptions only
+                    privileged: true
+                    image:
+                      type: docker_v2
+                      name: nanda13kumar/demo-service
+                      tag: <+pipeline.variables.release_version>-<+pipeline.sequenceId>-<+matrix.target>
+    # =========================================================================================== STAGE 2
+    # Staging: rolling deploy, smoke test, then the human gate that guards production.
+    - stage:
+        name: Deploy to Staging
+        identifier: Deploy_to_Staging
+        description: Rolling deployment to staging, then Release_Managers approval
+        type: Deployment
+        spec:
+          deploymentType: Kubernetes
+          service:
+            serviceRef: golden_demo_service
+          environment:
+            environmentRef: staging
+            deployToAll: false
+            infrastructureDefinitions:
+              - identifier: golden_staging
+          execution:
+            steps:
+              - step:
+                  type: K8sRollingDeploy
+                  name: Rolling Deployment
+                  identifier: Rolling_Deployment
+                  timeout: 10m
+                  spec:
+                    skipDryRun: false
+                    pruningEnabled: false
+              - step:
+                  name: Smoke Test
+                  identifier: Smoke_Test
+                  template:
+                    templateRef: account.http_smoke_test
+                    versionLabel: v1
+                    templateInputs:
+                      type: ShellScript
+                      spec:
+                        environmentVariables:
+                          - name: URL
+                            type: String
+                            value: http://<+pipeline.variables.app_name>.<+infra.namespace>.svc.cluster.local/
+                          - name: EXPECTED
+                            type: String
+                            value: '"version":"<+pipeline.variables.release_version>"'
+                          - name: ATTEMPTS
+                            type: String
+                            value: "12"
+              # The production gate. Restricted to the Release_Managers user group (OPA policy 3 requires it).
+              # DEPLOYMENT FREEZE: Harness checks freeze windows itself when a run starts (Account Settings ->
+              # Deployment Freeze). A frozen window blocks the run; only users with the freeze-override
+              # permission (SRE / Release Manager role) can proceed. See golden/reference/platform-rbac.md.
+              - step:
+                  type: HarnessApproval
+                  name: Release Managers Approval
+                  identifier: Release_Managers_Approval
+                  timeout: 1h        # Harness expires a waiting approval after 60 minutes
+                  spec:
+                    approvalMessage: >-
+                      Promote <+pipeline.variables.app_name> <+pipeline.variables.release_version>
+                      (<+pipeline.variables.os_variant>, build <+pipeline.sequenceId>) from staging to production?
+                    includePipelineExecutionHistory: true
+                    isAutoRejectEnabled: false
+                    approvers:
+                      userGroups:
+                        - account.Release_Managers
+                      minimumCount: 1
+                      # false while a single person plays every role in this demo. In production set true:
+                      # whoever starts a run can never approve it (separation of duties).
+                      disallowPipelineExecutor: false
+                    approverInputs: []
+            rollbackSteps:
+              - step:
+                  type: K8sRollingRollback
+                  name: Rolling Rollback
+                  identifier: Rolling_Rollback
+                  timeout: 10m
+                  spec:
+                    pruningEnabled: false
+        failureStrategies:
+          - onFailure:
+              errors:
+                - AllErrors
+              action:
+                type: StageRollback
+    # =========================================================================================== STAGE 3
+    # Production: matrix across two "regions" at once. LIVE = two namespaces on one cluster, both via the
+    # account delegate. REFERENCE = two clusters with delegate selectors delegate-us-east / delegate-eu-west.
+    - stage:
+        name: Production Canary
+        identifier: Production_Canary
+        description: Canary 20% -> verification gate -> 100%, in two regions, with automatic rollback
+        type: Deployment
+        strategy:
+          matrix:
+            infra:
+              - golden_us_east_prod
+              - golden_eu_west_prod
+            maxConcurrency: 2
+        spec:
+          deploymentType: Kubernetes
+          service:
+            serviceRef: golden_demo_service
+          environment:
+            environmentRef: prod
+            deployToAll: false
+            infrastructureDefinitions:
+              - identifier: <+matrix.infra>
+          execution:
+            steps:
+              # 20% of the replica count, rounded up: 1 canary pod next to 3 stable pods (~25% of traffic)
+              - step:
+                  type: K8sCanaryDeploy
+                  name: Canary 20 Percent
+                  identifier: Canary_20_Percent
+                  timeout: 10m
+                  spec:
+                    skipDryRun: false
+                    instanceSelection:
+                      type: Percentage
+                      spec:
+                        percentage: 20
+              # Verification gate (LIVE stand-in for Continuous Verification, see the template header).
+              # A failure here triggers the rollback steps below, automatically.
+              - step:
+                  name: Verify Canary
+                  identifier: Verify_Canary
+                  template:
+                    templateRef: account.canary_verification_gate
+                    versionLabel: v1
+                    templateInputs:
+                      type: ShellScript
+                      spec:
+                        environmentVariables:
+                          - name: SERVICE_URL
+                            type: String
+                            value: http://<+pipeline.variables.app_name>.<+infra.namespace>.svc.cluster.local/
+                          - name: REQUESTS
+                            type: String
+                            value: "60"
+                          - name: MAX_ERROR_PERCENT
+                            type: String
+                            value: "5"
+                          - name: MAX_P95_MS
+                            type: String
+                            value: "500"
+              # Verified: remove the canary and roll the new version out to 100%
+              - step:
+                  type: K8sCanaryDelete
+                  name: Remove Canary
+                  identifier: Remove_Canary
+                  timeout: 10m
+                  spec: {}
+              - step:
+                  type: K8sRollingDeploy
+                  name: Rolling 100 Percent
+                  identifier: Rolling_100_Percent
+                  timeout: 10m
+                  spec:
+                    skipDryRun: false
+                    pruningEnabled: false
+              - step:
+                  name: Publish URLs
+                  identifier: Publish_URLs
+                  template:
+                    templateRef: account.publish_app_urls
+                    versionLabel: v1
+                    templateInputs:
+                      type: ShellScript
+                      spec:
+                        environmentVariables:
+                          - name: APP_HOST
+                            type: String
+                            value: <+infra.name>.nandakumar.com
+                          - name: SERVICE_URL
+                            type: String
+                            value: http://<+pipeline.variables.app_name>.<+infra.namespace>.svc.cluster.local/
+                          - name: INGRESS_URL
+                            type: String
+                            value: http://ingress-nginx-controller.ingress-nginx.svc.cluster.local
+                          - name: ATTEMPTS
+                            type: String
+                            value: "12"
+            # Automatic rollback: remove the canary pods and restore the previous stable release
+            rollbackSteps:
+              - step:
+                  type: K8sCanaryDelete
+                  name: Canary Delete
+                  identifier: Canary_Delete
+                  timeout: 10m
+                  spec: {}
+              - step:
+                  type: K8sRollingRollback
+                  name: Rolling Rollback
+                  identifier: Rolling_Rollback
+                  timeout: 10m
+                  spec:
+                    pruningEnabled: false
+        failureStrategies:
+          - onFailure:
+              errors:
+                - AllErrors
+              action:
+                type: StageRollback

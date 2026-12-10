@@ -1,0 +1,47 @@
+# Reusable CD step: poll an HTTP endpoint from the delegate until the body
+# contains an expected string. Fails the step (-> rollback) if it never does.
+template:
+  name: HTTP Smoke Test
+  identifier: http_smoke_test
+  versionLabel: v1
+  type: Step
+  tags:
+    category: verify
+  spec:
+    type: ShellScript
+    timeout: 5m
+    spec:
+      shell: Bash
+      onDelegate: true
+      source:
+        type: Inline
+        spec:
+          script: |
+            set -uo pipefail
+            echo "Smoke testing ${URL}  (expecting: ${EXPECTED})"
+            fetch() { command -v curl >/dev/null && curl -fsS --max-time 5 "$1" || wget -qO- -T 5 "$1"; }
+            for i in $(seq 1 "${ATTEMPTS}"); do
+              RESPONSE=$(fetch "${URL}" 2>&1) || true
+              if echo "${RESPONSE}" | grep -qF -- "${EXPECTED}"; then
+                echo "PASS (attempt ${i}): ${RESPONSE}"
+                exit 0
+              fi
+              echo "Attempt ${i}/${ATTEMPTS}: ${RESPONSE:-no response}"
+              sleep 5
+            done
+            echo "FAIL: ${URL} never returned ${EXPECTED}"
+            exit 1
+      environmentVariables:
+        - name: URL
+          type: String
+          value: <+input>
+        - name: EXPECTED
+          type: String
+          value: <+input>
+        - name: ATTEMPTS
+          type: String
+          value: <+input>
+      outputVariables:
+        - name: RESPONSE
+          type: String
+          value: RESPONSE

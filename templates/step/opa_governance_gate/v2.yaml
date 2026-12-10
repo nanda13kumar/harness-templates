@@ -1,0 +1,46 @@
+# Locked CI step template: OPA governance gate.
+# LIVE stand-in for Harness Policy as Code. Creating policy sets on this account returns
+# "403: requires an Enterprise / DevOps Essentials / Essentials license", so the platform cannot enforce
+# the Rego policies here. This step runs REAL OPA with the SAME .rego files (golden/policies) against the
+# pipeline definition in the cloned repo and fails the stage before any build happens.
+#
+# Honest limits vs the real feature: (1) a pipeline author could delete this step, so protect
+# .harness/** with CODEOWNERS / branch protection; real Harness policy sets cannot be bypassed by
+# authors. (2) It evaluates the pipeline file in Git plus the run-time release_version, not Harness's
+# resolved run-time YAML. The ready-to-run real thing is golden/policies/apply-policysets.sh.
+template:
+  name: OPA Governance Gate
+  identifier: opa_governance_gate
+  versionLabel: v2
+  type: Step
+  tags:
+    category: governance
+  spec:
+    type: Run
+    timeout: 10m
+    spec:
+      shell: Bash
+      envVariables:
+        PIPELINE_FILE: <+input>      # pipeline definition in the cloned repo
+        POLICY_DIR: <+input>         # folder with the .rego policies
+        RELEASE_VERSION: <+input>    # run-time value of the release_version variable
+      command: |
+        set -euo pipefail
+        WORK=$(mktemp -d)
+        cp "${PIPELINE_FILE}" "${WORK}/pipeline.yaml"
+        # Put the concrete run-time release_version into the input, as Harness would on "On Run"
+        # Containers run as the build user: the temp dir is private to that user, and a different container
+        # user fails with "permission denied" (it only worked locally because Docker Desktop hides ownership).
+        UIDGID="$(id -u):$(id -g)"
+        docker run --rm --user "${UIDGID}" -v "${WORK}:/w" -e RV="${RELEASE_VERSION}" mikefarah/yq:4 \
+          -i '(.pipeline.variables[] | select(.name == "release_version") | .value) = strenv(RV)' /w/pipeline.yaml
+        echo "Evaluating ${POLICY_DIR} against ${PIPELINE_FILE} (release_version=${RELEASE_VERSION})"
+        VIOLATIONS=$(docker run --rm --user "${UIDGID}" -v "$PWD/${POLICY_DIR}:/p" -v "${WORK}:/w" openpolicyagent/opa:latest \
+          eval --v0-compatible --ignore '*_test.rego' -d /p -i /w/pipeline.yaml --format raw \
+          'concat("\n", [m | m := data.pipeline.deny[_]])')
+        if [ -n "${VIOLATIONS}" ]; then
+          echo "POLICY VIOLATIONS - the pipeline is blocked:"
+          echo "${VIOLATIONS}" | sed 's/^/  DENY: /'
+          exit 1
+        fi
+        echo "POLICY CHECK PASSED (mandatory scan, immutable tags, production approval)"

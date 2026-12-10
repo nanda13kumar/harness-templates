@@ -1,0 +1,109 @@
+# Pull-request pipeline: CI (tests + multi-arch build + Trivy) and then CD into a TEMPORARY namespace.
+# Started by a GitHub webhook trigger on pull request opened / reopened / synchronized, when files under
+# app/ changed. Harness reports the result of the whole run back to the pull request, so a branch protection
+# rule that requires it blocks merging unless tests, the build, the scan AND the deployment all passed.
+#
+# Instance = the team's pipeline file. It fixes the app, the team and the delegate, so nobody can pick a
+# different team (and quota) at run time.
+#   temp namespace: temp-<team_name>-<app_name>-pr<pr_number>     (max 3 per team, 7-day lifetime)
+template:
+  name: PR Preview Pipeline
+  identifier: pr_preview_pipeline
+  versionLabel: v1
+  type: Pipeline
+  tags:
+    category: delivery
+  spec:
+    allowStageExecutions: false          # a stage cannot be run alone, so the scan cannot be skipped
+    properties:
+      ci:
+        codebase:
+          connectorRef: account.Github
+          repoName: nanda13kumar/harness-demo
+          build: <+input>
+    variables:
+      # Fixed by the instance
+      - name: app_name
+        type: String
+        description: Kubernetes app name and image-tag prefix
+        required: true
+        value: <+input>
+      - name: team_name
+        type: String
+        description: Owning team; the quota of 3 temp namespaces is per team
+        required: true
+        value: <+input>
+      - name: delegate_scope
+        type: String
+        description: Scope of the delegate behind the connector (reported by GET /)
+        required: true
+        value: <+input>
+      - name: delegate_name
+        type: String
+        description: Delegate behind the connector (reported by GET /)
+        required: true
+        value: <+input>
+      # Supplied by the trigger (typed by hand on a manual run)
+      - name: pr_number
+        type: String
+        description: Pull request number
+        required: true
+        value: <+input>
+      - name: os_variant
+        type: String
+        description: Image variant to deploy (both are always built and scanned)
+        required: true
+        value: <+input>.default(ubuntu).allowedValues(ubuntu,centos)
+      - name: app_version
+        type: String
+        description: Value returned as "version" by GET / (the smoke test checks it)
+        required: true
+        value: <+input>.default(pr)
+      # Derived: the single source of truth for the namespace name
+      - name: preview_namespace
+        type: String
+        description: Temporary namespace for this pull request
+        required: true
+        value: temp-<+pipeline.variables.team_name>-<+pipeline.variables.app_name>-pr<+pipeline.variables.pr_number>
+    stages:
+      - stage:
+          name: Build and Scan
+          identifier: Build
+          description: Tests, multi-arch image build, Trivy scan
+          template:
+            templateRef: account.ci_build_scan_stage
+            versionLabel: v1
+      - stage:
+          name: Deploy Preview
+          identifier: Deploy_Preview
+          description: Deploy into the pull request's temporary namespace
+          template:
+            templateRef: account.deploy_k8s_stage
+            versionLabel: v1
+            templateInputs:
+              type: Deployment
+              spec:
+                service:
+                  serviceRef: <+input>
+                environment:
+                  environmentRef: <+input>
+                  infrastructureDefinitions: <+input>
+              variables:
+                - name: ephemeral
+                  type: String
+                  value: "true"
+                - name: temp_namespace
+                  type: String
+                  value: <+pipeline.variables.preview_namespace>
+                - name: team_name
+                  type: String
+                  value: <+pipeline.variables.team_name>
+                - name: pr_number
+                  type: String
+                  value: <+pipeline.variables.pr_number>
+                - name: app_host
+                  type: String
+                  value: <+pipeline.variables.preview_namespace>.localtest.me
+                - name: replicas
+                  type: String
+                  value: "1"

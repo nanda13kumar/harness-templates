@@ -1,0 +1,28 @@
+# Reusable CI step: one-time buildx setup on the build VM before any (parallel) image builds.
+# QEMU emulators (for the non-native architecture), a docker-container builder, registry login.
+# Run it ONCE per stage: parallel build steps then share the builder and can't race each other
+# creating it or writing the Docker config.
+template:
+  name: Buildx Prepare
+  identifier: buildx_prepare
+  versionLabel: v1
+  type: Step
+  tags:
+    category: build
+  spec:
+    type: Run
+    timeout: 10m
+    spec:
+      shell: Bash
+      envVariables:
+        BUILDER: <+input>             # e.g. multiarch
+        QEMU_ARCHS: <+input>          # e.g. arm64,amd64
+        REGISTRY_USER: <+input>
+        REGISTRY_PASSWORD: <+input>   # pass <+secrets.getValue("...")>
+      command: |
+        set -euo pipefail
+        docker run --privileged --rm tonistiigi/binfmt --install "${QEMU_ARCHS}" >/dev/null
+        docker buildx inspect "${BUILDER}" >/dev/null 2>&1 \
+          || docker buildx create --name "${BUILDER}" --driver docker-container --bootstrap
+        echo "${REGISTRY_PASSWORD}" | docker login -u "${REGISTRY_USER}" --password-stdin
+        docker buildx ls

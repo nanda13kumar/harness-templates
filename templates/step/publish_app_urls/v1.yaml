@@ -1,0 +1,56 @@
+# Reusable CD step: prove the hostname route works end to end inside the cluster
+# (ingress controller -> Service -> pods, using a Host header), then print and export
+# the URLs to open. Runs on the delegate, which lives inside the cluster.
+template:
+  name: Publish App URLs
+  identifier: publish_app_urls
+  versionLabel: v1
+  type: Step
+  tags:
+    category: verify
+  spec:
+    type: ShellScript
+    timeout: 5m
+    spec:
+      shell: Bash
+      onDelegate: true
+      source:
+        type: Inline
+        spec:
+          script: |
+            set -uo pipefail
+            echo "Checking route ${APP_HOST} via ${INGRESS_URL}"
+            BODY=""
+            for i in $(seq 1 "${ATTEMPTS}"); do
+              if BODY=$(curl -fsS --max-time 5 -H "Host: ${APP_HOST}" "${INGRESS_URL}/" 2>&1); then break; fi
+              echo "Attempt ${i}/${ATTEMPTS}: ${BODY}"; BODY=""; sleep 5
+            done
+            if [ -z "${BODY}" ]; then echo "FAIL: the ingress never routed ${APP_HOST}"; exit 1; fi
+            APP_URL="http://${APP_HOST}/"
+            echo ""
+            echo "==================== demo-service is live ===================="
+            echo " Browser URL : ${APP_URL}"
+            echo "               (laptop: 'minikube tunnel' running + ${APP_HOST} -> 127.0.0.1 in /etc/hosts)"
+            echo " Service URL : ${SERVICE_URL}  (in-cluster DNS)"
+            echo " Response    : ${BODY}"
+            echo "==============================================================="
+      environmentVariables:
+        - name: APP_HOST
+          type: String
+          value: <+input>
+        - name: SERVICE_URL
+          type: String
+          value: <+input>
+        - name: INGRESS_URL
+          type: String
+          value: <+input>
+        - name: ATTEMPTS
+          type: String
+          value: <+input>
+      outputVariables:
+        - name: APP_URL
+          type: String
+          value: APP_URL
+        - name: SERVICE_URL
+          type: String
+          value: SERVICE_URL

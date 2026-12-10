@@ -1,0 +1,16 @@
+pipeline:
+  name: team-d-app
+  identifier: team_d_app
+  stages:
+    - stage:
+        name: Build
+        identifier: Build
+        template:
+          templateRef: account.ci_build_scan_stage
+          versionLabel: Stable
+    - stage:
+        name: Mine
+        identifier: Mine
+        template:
+          templateRef: my_own_fast_build
+          versionLabel: v1

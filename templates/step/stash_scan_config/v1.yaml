@@ -1,0 +1,24 @@
+# Reusable CI step: copy the Trivy exception list (.trivyignore) from the workspace into a folder shared
+# by all container steps. The workspace path differs between build infrastructures (/harness on Harness
+# Cloud, a temp folder on the local runner), so the scanner reads its config from a fixed shared path.
+template:
+  name: Stash Scan Config
+  identifier: stash_scan_config
+  versionLabel: v1
+  type: Step
+  tags:
+    category: security
+  spec:
+    type: Run
+    timeout: 2m
+    spec:
+      connectorRef: account.nanda13kumar_dockerhub
+      image: alpine:3.20
+      shell: Sh
+      envVariables:
+        SCAN_CONFIG_DIR: <+input>      # must be one of the stage's sharedPaths, e.g. /tmp/scan-config
+      command: |
+        set -eu
+        mkdir -p "${SCAN_CONFIG_DIR}"
+        cp .trivyignore "${SCAN_CONFIG_DIR}/.trivyignore"
+        echo "Scan config stashed in ${SCAN_CONFIG_DIR}:"; ls -la "${SCAN_CONFIG_DIR}"

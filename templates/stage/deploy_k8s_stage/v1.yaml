@@ -1,0 +1,156 @@
+# Reusable CD stage: rolling deploy of the Kubernetes service to ONE environment/infrastructure, an HTTP smoke
+# test, URL publishing, and automatic rollback on any failure. Used for every environment (temp preview, dev,
+# release); what differs is only what the pipeline passes in.
+#
+# Stage variables (set by the pipeline; they are also read by k8s/values.yaml):
+#   ephemeral       "true" for a temporary PR namespace: the namespace is created first, within the team quota
+#   temp_namespace  namespace to create when ephemeral (must equal the infrastructure's namespace)
+#   team_name       owner team (quota is per team)
+#   pr_number       pull request number (labelled on the namespace)
+#   app_host        ingress hostname for this environment
+#   replicas        pod count for this environment
+# Contract with the pipeline: variables app_name and app_version.
+template:
+  name: Deploy to Kubernetes
+  identifier: deploy_k8s_stage
+  versionLabel: v1
+  type: Stage
+  tags:
+    category: cd
+  spec:
+    type: Deployment
+    spec:
+      deploymentType: Kubernetes
+      service:
+        serviceRef: <+input>
+      environment:
+        environmentRef: <+input>
+        deployToAll: false
+        infrastructureDefinitions: <+input>
+      execution:
+        steps:
+          - step:
+              name: Prepare Temp Namespace
+              identifier: Prepare_Temp_Namespace
+              when:
+                stageStatus: Success
+                condition: <+stage.variables.ephemeral> == "true"
+              template:
+                templateRef: account.temp_namespace_prepare
+                versionLabel: v1
+                templateInputs:
+                  type: ShellScript
+                  spec:
+                    environmentVariables:
+                      - name: NAMESPACE
+                        type: String
+                        value: <+stage.variables.temp_namespace>
+                      - name: TEAM
+                        type: String
+                        value: <+stage.variables.team_name>
+                      - name: APP
+                        type: String
+                        value: <+pipeline.variables.app_name>
+                      - name: PR
+                        type: String
+                        value: <+stage.variables.pr_number>
+                      - name: MAX_NAMESPACES
+                        type: String
+                        value: "3"
+                      - name: TTL_DAYS
+                        type: String
+                        value: "7"
+          - step:
+              type: K8sRollingDeploy
+              name: Rolling Deployment
+              identifier: Rolling_Deployment
+              timeout: 5m
+              spec:
+                skipDryRun: false
+                pruningEnabled: false
+          - step:
+              name: Smoke Test
+              identifier: Smoke_Test
+              template:
+                templateRef: account.http_smoke_test
+                versionLabel: v1
+                templateInputs:
+                  type: ShellScript
+                  spec:
+                    environmentVariables:
+                      - name: URL
+                        type: String
+                        value: http://<+pipeline.variables.app_name>.<+infra.namespace>.svc.cluster.local/
+                      - name: EXPECTED
+                        type: String
+                        value: '"version":"<+pipeline.variables.app_version>"'
+                      - name: ATTEMPTS
+                        type: String
+                        value: "12"
+          - step:
+              name: Publish URLs
+              identifier: Publish_URLs
+              template:
+                templateRef: account.publish_app_urls
+                versionLabel: v1
+                templateInputs:
+                  type: ShellScript
+                  spec:
+                    environmentVariables:
+                      - name: APP_HOST
+                        type: String
+                        value: <+stage.variables.app_host>
+                      - name: SERVICE_URL
+                        type: String
+                        value: http://<+pipeline.variables.app_name>.<+infra.namespace>.svc.cluster.local/
+                      - name: INGRESS_URL
+                        type: String
+                        value: http://ingress-nginx-controller.ingress-nginx.svc.cluster.local
+                      - name: ATTEMPTS
+                        type: String
+                        value: "12"
+        rollbackSteps:
+          - step:
+              type: K8sRollingRollback
+              name: Rolling Rollback
+              identifier: Rolling_Rollback
+              timeout: 10m
+              spec:
+                pruningEnabled: false
+    failureStrategies:
+      - onFailure:
+          errors:
+            - AllErrors
+          action:
+            type: StageRollback
+    variables:
+      - name: ephemeral
+        type: String
+        description: '"true" = temporary PR namespace (created first, within the team quota)'
+        required: true
+        value: <+input>.allowedValues(true,false)
+      - name: temp_namespace
+        type: String
+        description: Namespace to create when ephemeral=true; must equal the infrastructure namespace
+        required: true
+        value: <+input>
+      - name: team_name
+        type: String
+        description: Owning team (the quota of 3 temp namespaces is per team)
+        required: true
+        value: <+input>
+      - name: pr_number
+        type: String
+        description: Pull request number
+        required: true
+        value: <+input>
+      - name: app_host
+        type: String
+        description: Ingress hostname for this environment
+        required: true
+        value: <+input>
+      - name: replicas
+        type: String
+        description: Pod count for this environment
+        required: true
+        value: <+input>

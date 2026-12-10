@@ -1,0 +1,75 @@
+# account-delegate-demo: the MAIN-branch pipeline for the account-delegate app. It is an instance of the
+# account-level pipeline template `main_promotion_pipeline` (all logic lives in templates; see docs/CICD-FLOW.md):
+#
+#   push to main (app/**) -> Build and Scan -> Deploy Dev -> Approve Release -> Deploy Release
+#                            (local runner)    dev-account-    release         account-delegate-demo
+#                                              delegate-demo   manager
+#
+# Deploys through the ACCOUNT-level delegate "harness-delegate". GET / on the app reports delegate and run.
+pipeline:
+  name: account-delegate-demo
+  identifier: account_delegate_demo
+  projectIdentifier: default_project
+  orgIdentifier: default
+  tags:
+    app: account-delegate-demo
+    delegate-scope: account
+    team: team-a
+  template:
+    templateRef: account.main_promotion_pipeline
+    versionLabel: v1
+    templateInputs:
+      properties:
+        ci:
+          codebase:
+            build: <+input>
+      variables:
+        - name: app_name
+          type: String
+          value: account-delegate-demo
+        - name: team_name
+          type: String
+          value: team-a
+        - name: delegate_scope
+          type: String
+          value: account
+        - name: delegate_name
+          type: String
+          value: harness-delegate
+        - name: dev_host
+          type: String
+          value: dev-account-app.nandakumar.com
+        - name: release_host
+          type: String
+          value: account-app.nandakumar.com
+        - name: os_variant
+          type: String
+          value: <+input>.default(ubuntu).allowedValues(ubuntu,centos)
+        - name: app_version
+          type: String
+          value: <+input>.default(v1)
+      stages:
+        - stage:
+            identifier: Deploy_Dev
+            template:
+              templateInputs:
+                type: Deployment
+                spec:
+                  service:
+                    serviceRef: account_delegate_demo
+                  environment:
+                    environmentRef: dev
+                    infrastructureDefinitions:
+                      - identifier: minikube_dev_account
+        - stage:
+            identifier: Deploy_Release
+            template:
+              templateInputs:
+                type: Deployment
+                spec:
+                  service:
+                    serviceRef: account_delegate_demo
+                  environment:
+                    environmentRef: release
+                    infrastructureDefinitions:
+                      - identifier: minikube_release_account

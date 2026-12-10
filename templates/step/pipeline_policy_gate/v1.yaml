@@ -1,0 +1,46 @@
+# Mandatory CI step: policy gate. Fetches the approved-template policy from the templates repository at a
+# pinned release ref and evaluates every pipeline definition in the cloned app repo (.harness/**/pipelines).
+# The run FAILS if any pipeline builds without the approved, version-pinned templates (inline CI stage,
+# inline build step, unknown/unpinned/deprecated template, org/project-scope template).
+#
+# It sits FIRST in account.ci_build_scan_stage, so it cannot be removed by an app team: they only reference the
+# stage template. A pipeline that does not use that template is caught by the GitHub required check instead
+# (.github/workflows/pipeline-policy.yml). Harness-native Policy Sets would enforce this on save/run without
+# either, but need a paid plan (Policy as Code returns 403 on Free).
+#
+# Runs in a container so it behaves the same on the local runner and on Harness Cloud.
+template:
+  name: Pipeline Policy Gate
+  identifier: pipeline_policy_gate
+  versionLabel: v1
+  type: Step
+  tags:
+    category: governance
+  spec:
+    type: Run
+    timeout: 10m
+    spec:
+      connectorRef: account.nanda13kumar_dockerhub
+      image: alpine:3.20
+      shell: Sh
+      envVariables:
+        POLICY_REPO_URL: https://github.com/nanda13kumar/harness-templates.git
+        POLICY_REF: release/v1            # pinned: moves only by a reviewed merge to the release branch
+        OPA_VERSION: "1.23.0"
+        PIPELINES_DIR: .harness
+      command: |
+        set -eu
+        apk add --no-cache bash git yq curl >/dev/null
+        # --- OPA: pinned release, checksum verified (never "latest") ---
+        case "$(uname -m)" in aarch64|arm64) A=arm64 ;; x86_64) A=amd64 ;; *) echo "unsupported arch $(uname -m)"; exit 1 ;; esac
+        B="https://github.com/open-policy-agent/opa/releases/download/v${OPA_VERSION}"
+        curl -fsSL -o /usr/local/bin/opa "${B}/opa_linux_${A}_static"
+        EXPECTED=$(curl -fsSL "${B}/opa_linux_${A}_static.sha256" | cut -d' ' -f1)
+        echo "${EXPECTED}  /usr/local/bin/opa" | sha256sum -c -
+        chmod +x /usr/local/bin/opa
+        # --- policy: pinned ref of the templates repo ---
+        P=$(mktemp -d)
+        git clone --quiet --depth 1 --branch "${POLICY_REF}" "${POLICY_REPO_URL}" "${P}"
+        echo "Policy ${POLICY_REF} @ $(git -C "${P}" rev-parse --short HEAD)"
+        [ -d "${PIPELINES_DIR}" ] || { echo "No ${PIPELINES_DIR}/ in $(pwd): cannot find the pipeline definitions to check"; exit 1; }
+        "${P}/scripts/check-pipelines.sh" "${PIPELINES_DIR}"

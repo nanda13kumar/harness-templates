@@ -1,0 +1,33 @@
+# Reusable workflow for APP repos: fails the pull request if any Harness pipeline in .harness/ builds without the
+# approved, version-pinned templates. Call it from the app repo (see docs/ADOPTING.md) and make the check required
+# in branch protection, so a pipeline that skips the templates cannot be merged.
+name: pipeline-policy
+on:
+  workflow_call:
+    inputs:
+      policy_ref:
+        description: Release ref of the templates repo whose policy is enforced (pinned, reviewed)
+        type: string
+        default: release/v1
+      pipelines_dir:
+        type: string
+        default: .harness
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the app repo
+        uses: actions/checkout@v4
+      - name: Checkout the policy (templates repo, pinned ref)
+        uses: actions/checkout@v4
+        with:
+          repository: nanda13kumar/harness-templates
+          ref: ${{ inputs.policy_ref }}
+          path: .policy-repo
+      - uses: open-policy-agent/setup-opa@v2
+        with:
+          version: 1.23.0
+      - name: Check pipelines against the approved-template policy
+        run: .policy-repo/scripts/check-pipelines.sh "${{ inputs.pipelines_dir }}"

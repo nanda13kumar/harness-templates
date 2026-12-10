@@ -1,0 +1,149 @@
+# Main-branch pipeline: CI (tests + multi-arch build + Trivy) -> deploy to DEV -> human approval -> deploy the
+# SAME image to the release namespace. The release deployment only starts if dev succeeded and a release
+# manager approved; the image is built once and promoted, never rebuilt.
+#
+# Started by a GitHub webhook trigger on push to main (a merged pull request) when files under app/ changed.
+# This demo has one cluster, so "dev" and "release" are two namespaces of it:
+#   dev-<app>      (e.g. dev-account-delegate-demo)
+#   <app>          (e.g. account-delegate-demo)
+template:
+  name: Main Promotion Pipeline
+  identifier: main_promotion_pipeline
+  versionLabel: v1
+  type: Pipeline
+  tags:
+    category: delivery
+  spec:
+    allowStageExecutions: false          # a stage cannot be run alone, so neither scan nor approval can be skipped
+    properties:
+      ci:
+        codebase:
+          connectorRef: account.Github
+          repoName: nanda13kumar/harness-demo
+          build: <+input>
+    variables:
+      # Fixed by the instance
+      - name: app_name
+        type: String
+        description: Kubernetes app name and image-tag prefix
+        required: true
+        value: <+input>
+      - name: team_name
+        type: String
+        description: Owning team
+        required: true
+        value: <+input>
+      - name: delegate_scope
+        type: String
+        description: Scope of the delegate behind the connector (reported by GET /)
+        required: true
+        value: <+input>
+      - name: delegate_name
+        type: String
+        description: Delegate behind the connector (reported by GET /)
+        required: true
+        value: <+input>
+      - name: dev_host
+        type: String
+        description: Browser hostname of the dev deployment
+        required: true
+        value: <+input>
+      - name: release_host
+        type: String
+        description: Browser hostname of the release deployment
+        required: true
+        value: <+input>
+      # Chosen at run time
+      - name: os_variant
+        type: String
+        description: Image variant to deploy (both are always built and scanned)
+        required: true
+        value: <+input>.default(ubuntu).allowedValues(ubuntu,centos)
+      - name: app_version
+        type: String
+        description: Value returned as "version" by GET / (bump it to show a rollout)
+        required: true
+        value: <+input>.default(v1)
+    stages:
+      - stage:
+          name: Build and Scan
+          identifier: Build
+          description: Tests, multi-arch image build, Trivy scan
+          template:
+            templateRef: account.ci_build_scan_stage
+            versionLabel: v1
+      - stage:
+          name: Deploy Dev
+          identifier: Deploy_Dev
+          description: Deploy to the dev namespace
+          template:
+            templateRef: account.deploy_k8s_stage
+            versionLabel: v1
+            templateInputs:
+              type: Deployment
+              spec:
+                service:
+                  serviceRef: <+input>
+                environment:
+                  environmentRef: <+input>
+                  infrastructureDefinitions: <+input>
+              variables:
+                - name: ephemeral
+                  type: String
+                  value: "false"
+                - name: temp_namespace
+                  type: String
+                  value: not-used
+                - name: team_name
+                  type: String
+                  value: <+pipeline.variables.team_name>
+                - name: pr_number
+                  type: String
+                  value: not-used
+                - name: app_host
+                  type: String
+                  value: <+pipeline.variables.dev_host>
+                - name: replicas
+                  type: String
+                  value: "1"
+      - stage:
+          name: Approve Release
+          identifier: Approve_Release
+          description: A release manager signs off the promotion
+          template:
+            templateRef: account.promotion_approval_stage
+            versionLabel: v1
+      - stage:
+          name: Deploy Release
+          identifier: Deploy_Release
+          description: Deploy the same image to the release namespace
+          template:
+            templateRef: account.deploy_k8s_stage
+            versionLabel: v1
+            templateInputs:
+              type: Deployment
+              spec:
+                service:
+                  serviceRef: <+input>
+                environment:
+                  environmentRef: <+input>
+                  infrastructureDefinitions: <+input>
+              variables:
+                - name: ephemeral
+                  type: String
+                  value: "false"
+                - name: temp_namespace
+                  type: String
+                  value: not-used
+                - name: team_name
+                  type: String
+                  value: <+pipeline.variables.team_name>
+                - name: pr_number
+                  type: String
+                  value: not-used
+                - name: app_host
+                  type: String
+                  value: <+pipeline.variables.release_host>
+                - name: replicas
+                  type: String
+                  value: "2"

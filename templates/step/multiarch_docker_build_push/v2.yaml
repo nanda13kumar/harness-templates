@@ -1,0 +1,51 @@
+# Reusable CI step (v2): build one Dockerfile target for several CPU architectures with
+# docker buildx and push one multi-arch manifest list. Produces ${IMAGE}:${TAG}-${TARGET}.
+#
+# v2 vs v1: no QEMU/builder/login setup (run the buildx_prepare template once before, so several
+# of these steps can run in PARALLEL), and a registry layer cache so unchanged layers are reused
+# across runs. The cache lives in ${CACHE_REF}-${TARGET}.
+template:
+  name: Multi-Arch Docker Build and Push
+  identifier: multiarch_docker_build_push
+  versionLabel: v2
+  type: Step
+  tags:
+    category: build
+  spec:
+    type: Run
+    timeout: 30m
+    spec:
+      shell: Bash
+      envVariables:
+        IMAGE: <+input>              # e.g. docker.io/<user>/<repo>
+        TAG: <+input>                # e.g. <app>-<+pipeline.sequenceId>
+        TARGET: <+input>             # Dockerfile stage: ubuntu | centos
+        PLATFORMS: <+input>          # e.g. linux/amd64,linux/arm64
+        CONTEXT: <+input>            # build context folder in the repo
+        MVN_ARGS: <+input>           # passed to the Maven build stage
+        BUILDER: <+input>            # builder created by buildx_prepare
+        CACHE_REF: <+input>          # e.g. docker.io/<user>/<repo>:buildcache
+      command: |
+        set -euo pipefail
+        FULL_TAG="${IMAGE}:${TAG}-${TARGET}"
+        CACHE="${CACHE_REF}-${TARGET}"
+        docker buildx inspect "${BUILDER}" >/dev/null 2>&1 \
+          || { echo "Builder '${BUILDER}' not found: run the buildx_prepare template first"; exit 1; }
+        echo "Building ${FULL_TAG} for ${PLATFORMS} (cache: ${CACHE})"
+
+        # --cache-from on a first run (no cache image yet) only warns; it is not an error
+        docker buildx build \
+          --builder "${BUILDER}" \
+          --platform "${PLATFORMS}" \
+          --target "${TARGET}" \
+          --build-arg MVN_ARGS="${MVN_ARGS}" \
+          --cache-from "type=registry,ref=${CACHE}" \
+          --cache-to "type=registry,ref=${CACHE},mode=max,image-manifest=true,oci-mediatypes=true" \
+          -t "${FULL_TAG}" \
+          --push "${CONTEXT}"
+
+        # Show the per-architecture digests in the build log
+        docker buildx imagetools inspect "${FULL_TAG}"
+        IMAGE_REF="${FULL_TAG}"
+      outputVariables:
+        - name: IMAGE_REF

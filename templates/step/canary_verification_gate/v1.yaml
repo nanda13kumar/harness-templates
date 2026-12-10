@@ -1,0 +1,63 @@
+# Locked CD step template: canary verification gate.
+# LIVE stand-in for Harness Continuous Verification (the CV/SRM module is not licensed on this account;
+# see golden/reference/pipeline.yaml for the real Verify step with Prometheus/Datadog).
+#
+# It sends REQUESTS requests to the Service (which spans stable + canary pods), measures HTTP error rate
+# and p95 latency, and FAILS the step when either threshold is exceeded. A failing step triggers the stage's
+# rollback. Platform engineers own this template; pipelines only supply the URL and (optionally) thresholds.
+template:
+  name: Canary Verification Gate
+  identifier: canary_verification_gate
+  versionLabel: v1
+  type: Step
+  tags:
+    category: verify
+  spec:
+    type: ShellScript
+    timeout: 5m
+    spec:
+      shell: Bash
+      onDelegate: true
+      source:
+        type: Inline
+        spec:
+          script: |
+            set -uo pipefail
+            echo "Verifying ${SERVICE_URL}: ${REQUESTS} requests, max error ${MAX_ERROR_PERCENT}%, max p95 ${MAX_P95_MS} ms"
+            ok=0; fail=0; lat_file=$(mktemp)
+            for i in $(seq 1 "${REQUESTS}"); do
+              out=$(curl -s -o /dev/null -w '%{http_code} %{time_total}' --max-time 5 "${SERVICE_URL}") || out="000 5"
+              code=${out% *}; secs=${out#* }
+              awk -v t="${secs}" 'BEGIN{printf "%d\n", t*1000}' >> "${lat_file}"
+              if [ "${code}" = "200" ]; then ok=$((ok+1)); else fail=$((fail+1)); fi
+              sleep 0.2
+            done
+            err_pct=$(awk -v f="${fail}" -v n="${REQUESTS}" 'BEGIN{printf "%.1f", f*100/n}')
+            p95=$(sort -n "${lat_file}" | awk -v n="${REQUESTS}" '{a[NR]=$1} END{i=int(n*0.95+0.999); if(i<1)i=1; if(i>NR)i=NR; print a[i]}')
+            echo "result: ok=${ok} failed=${fail} error_rate=${err_pct}% p95=${p95}ms"
+            ERROR_PERCENT="${err_pct}"; P95_MS="${p95}"
+            if awk -v e="${err_pct}" -v m="${MAX_ERROR_PERCENT}" 'BEGIN{exit !(e>m)}'; then
+              echo "VERIFICATION FAILED: error rate ${err_pct}% > ${MAX_ERROR_PERCENT}%"; exit 1; fi
+            if [ "${p95}" -gt "${MAX_P95_MS}" ]; then
+              echo "VERIFICATION FAILED: p95 ${p95}ms > ${MAX_P95_MS}ms"; exit 1; fi
+            echo "VERIFICATION PASSED"
+      environmentVariables:
+        - name: SERVICE_URL
+          type: String
+          value: <+input>
+        - name: REQUESTS
+          type: String
+          value: <+input>
+        - name: MAX_ERROR_PERCENT
+          type: String
+          value: <+input>
+        - name: MAX_P95_MS
+          type: String
+          value: <+input>
+      outputVariables:
+        - name: ERROR_PERCENT
+          type: String
+          value: ERROR_PERCENT
+        - name: P95_MS
+          type: String
+          value: P95_MS

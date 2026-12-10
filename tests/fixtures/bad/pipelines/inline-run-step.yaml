@@ -1,0 +1,17 @@
+pipeline:
+  name: team-e-app
+  identifier: team_e_app
+  stages:
+    - stage:
+        name: Sneaky
+        identifier: Sneaky
+        type: Custom
+        spec:
+          execution:
+            steps:
+              - step:
+                  name: build it myself
+                  identifier: build_it_myself
+                  type: Run
+                  spec:
+                    command: mvn package && docker build .

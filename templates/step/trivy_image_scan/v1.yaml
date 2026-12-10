@@ -1,0 +1,31 @@
+# Reusable STO step: scan a pushed image with Aqua Trivy and FAIL the pipeline on any CRITICAL finding.
+# Exceptions come only from the time-boxed .trivyignore file in the repo (reviewed in pull requests).
+# There is deliberately no input to lower the severity threshold or skip the scan.
+template:
+  name: Trivy Image Scan
+  identifier: trivy_image_scan
+  versionLabel: v1
+  type: Step
+  tags:
+    category: security
+  spec:
+    type: AquaTrivy
+    spec:
+      mode: orchestration
+      config: default
+      target:
+        type: container
+        detection: manual
+        name: nanda13kumar/demo-service
+        variant: <+input>               # image tag, e.g. account-delegate-demo-12-ubuntu
+      advanced:
+        log:
+          level: info
+        fail_on_severity: critical      # Harness enum is lowercase
+        args:
+          cli: <+input>                 # e.g. "--ignorefile /tmp/scan-config/.trivyignore"
+      privileged: true
+      image:
+        type: docker_v2
+        name: nanda13kumar/demo-service
+        tag: <+input>                   # same image tag as above
