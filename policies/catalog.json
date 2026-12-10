@@ -1,5 +1,6 @@
 {
   "catalog": {
+    "git_ref": "release/v1",
     "templates": {
       "account.main_promotion_pipeline": {
         "type": "Pipeline",

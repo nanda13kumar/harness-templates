@@ -7,6 +7,7 @@
 #   4. a template from org/project scope       -> teams can author those, so only `account.` is trusted
 #   5. an unpinned or unapproved version       -> versionLabel must be present and in the approved list
 #   6. a deprecated version                    -> reported separately so the message says "migrate", not "unknown"
+#   7. a missing or different gitBranch       -> templates must be read from the pinned release branch (catalog git_ref)
 #
 # Exemptions live in catalog.json (platform-team owned, CODEOWNERS-reviewed), carry a reason and an expiry
 # date, and stop working after it. They are NOT a tag on the pipeline: authors cannot grant themselves one.
@@ -145,4 +146,15 @@ deny[msg] {
 	entry := approved_entry(r.ref.templateRef)
 	r.ref.versionLabel in entry.deprecated_versions
 	msg := sprintf("%s uses '%s' version '%s', which is deprecated: migrate to %v", [r.where, r.ref.templateRef, r.ref.versionLabel, entry.approved_versions])
+}
+
+# 7. pinned Git ref: templates are read from the templates repo's release branch only. Without this, a reference
+#    could follow a different branch (for example an unreviewed feature branch) that happens to hold the same id.
+deny[msg] {
+	not exempt
+	r := used_refs[_]
+	approved_entry(r.ref.templateRef)
+	want := data.catalog.git_ref
+	not r.ref.gitBranch == want
+	msg := sprintf("%s uses '%s' without gitBranch '%s': pin the templates repo release branch", [r.where, r.ref.templateRef, want])
 }

@@ -18,6 +18,7 @@ pipeline:
   template:
     templateRef: account.main_promotion_pipeline
     versionLabel: v1
+    gitBranch: release/v1
     templateInputs:
       properties:
         ci:

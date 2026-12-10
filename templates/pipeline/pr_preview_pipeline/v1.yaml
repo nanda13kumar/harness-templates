@@ -73,6 +73,7 @@ template:
           template:
             templateRef: account.ci_build_scan_stage
             versionLabel: v1
+            gitBranch: release/v1
       - stage:
           name: Deploy Preview
           identifier: Deploy_Preview
@@ -80,6 +81,7 @@ template:
           template:
             templateRef: account.deploy_k8s_stage
             versionLabel: v1
+            gitBranch: release/v1
             templateInputs:
               type: Deployment
               spec:

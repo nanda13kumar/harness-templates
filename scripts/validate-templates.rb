@@ -2,7 +2,7 @@
 # validate-templates.rb - repository hygiene checks for the templates. Exit 1 on any problem.
 #   1. path is templates/<type>/<identifier>/<versionLabel>.yaml and matches the file's own template: block
 #   2. every template is in policies/catalog.json (approved or deprecated), and nothing in the catalog is missing a file
-#   3. every nested templateRef inside a template is account-scoped, PINNED (has versionLabel) and exists in this repo
+#   3. every nested templateRef inside a template is account-scoped, PINNED (versionLabel + gitBranch) and exists in this repo
 #   4. no secrets/ids that must not live in a public repo (account id pattern, tokens)
 require 'yaml'
 require 'json'
@@ -40,6 +40,8 @@ files.each do |f|
   each_ref(t) do |r|
     ref = r['templateRef']
     errors << "#{rel}: nested template '#{ref}' is not account-scoped" unless ref.start_with?('account.')
+    want = JSON.parse(File.read(File.join(root, 'policies/catalog.json')))['catalog']['git_ref']
+    errors << "#{rel}: nested template '#{ref}' must set gitBranch: #{want}" unless r['gitBranch'] == want
     if r['versionLabel'].to_s.empty? || r['versionLabel'].to_s =~ /stable|<\+/i
       errors << "#{rel}: nested template '#{ref}' is not pinned (versionLabel '#{r['versionLabel']}')"
     elsif !File.exist?(File.join(root, "templates/*/#{ref.sub('account.', '')}/#{r['versionLabel']}.yaml").then { |g| Dir[g].first || '' })

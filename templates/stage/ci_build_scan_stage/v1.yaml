@@ -38,18 +38,21 @@ template:
               template:
                 templateRef: account.pipeline_policy_gate
                 versionLabel: v1
+                gitBranch: release/v1
           - step:
               name: Unit Tests
               identifier: Unit_Tests
               template:
                 templateRef: account.maven_unit_tests
                 versionLabel: v1
+                gitBranch: release/v1
           - step:
               name: Stash Scan Config
               identifier: Stash_Scan_Config
               template:
                 templateRef: account.stash_scan_config
                 versionLabel: v1
+                gitBranch: release/v1
                 templateInputs:
                   type: Run
                   spec:
@@ -62,6 +65,7 @@ template:
               template:
                 templateRef: account.buildx_prepare
                 versionLabel: v1
+                gitBranch: release/v1
                 templateInputs:
                   type: Run
                   spec:
@@ -77,6 +81,7 @@ template:
                   template:
                     templateRef: account.multiarch_docker_build_push
                     versionLabel: v2
+                    gitBranch: release/v1
                     templateInputs:
                       type: Run
                       spec:
@@ -95,6 +100,7 @@ template:
                   template:
                     templateRef: account.multiarch_docker_build_push
                     versionLabel: v2
+                    gitBranch: release/v1
                     templateInputs:
                       type: Run
                       spec:
@@ -114,6 +120,7 @@ template:
                   template:
                     templateRef: account.trivy_image_scan
                     versionLabel: v1
+                    gitBranch: release/v1
                     templateInputs:
                       type: AquaTrivy
                       spec:
@@ -130,6 +137,7 @@ template:
                   template:
                     templateRef: account.trivy_image_scan
                     versionLabel: v1
+                    gitBranch: release/v1
                     templateInputs:
                       type: AquaTrivy
                       spec:

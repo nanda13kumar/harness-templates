@@ -72,6 +72,7 @@ template:
           template:
             templateRef: account.ci_build_scan_stage
             versionLabel: v1
+            gitBranch: release/v1
       - stage:
           name: Deploy Dev
           identifier: Deploy_Dev
@@ -79,6 +80,7 @@ template:
           template:
             templateRef: account.deploy_k8s_stage
             versionLabel: v1
+            gitBranch: release/v1
             templateInputs:
               type: Deployment
               spec:
@@ -113,6 +115,7 @@ template:
           template:
             templateRef: account.promotion_approval_stage
             versionLabel: v1
+            gitBranch: release/v1
       - stage:
           name: Deploy Release
           identifier: Deploy_Release
@@ -120,6 +123,7 @@ template:
           template:
             templateRef: account.deploy_k8s_stage
             versionLabel: v1
+            gitBranch: release/v1
             templateInputs:
               type: Deployment
               spec:

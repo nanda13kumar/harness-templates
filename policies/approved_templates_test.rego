@@ -4,15 +4,16 @@ package pipeline
 import future.keywords.in
 
 # A compliant pipeline: the whole build comes from an approved pipeline template, pinned to v1.
-good_instance := {"pipeline": {"identifier": "app_one", "template": {"templateRef": "account.main_promotion_pipeline", "versionLabel": "v1"}}}
+good_instance := {"pipeline": {"identifier": "app_one", "template": {"templateRef": "account.main_promotion_pipeline", "versionLabel": "v1", "gitBranch": "release/v1"}}}
 
 # A compliant pipeline that assembles approved stage templates itself.
 good_stages := {"pipeline": {"identifier": "app_two", "stages": [
-	{"stage": {"identifier": "Build", "template": {"templateRef": "account.ci_build_scan_stage", "versionLabel": "v1"}}},
-	{"stage": {"identifier": "Deploy", "template": {"templateRef": "account.deploy_k8s_stage", "versionLabel": "v1"}}},
+	{"stage": {"identifier": "Build", "template": {"templateRef": "account.ci_build_scan_stage", "versionLabel": "v1", "gitBranch": "release/v1"}}},
+	{"stage": {"identifier": "Deploy", "template": {"templateRef": "account.deploy_k8s_stage", "versionLabel": "v1", "gitBranch": "release/v1"}}},
 ]}}
 
 cat := {
+	"git_ref": "release/v1",
 	"templates": {
 		"account.main_promotion_pipeline": {"approved_versions": ["v1"], "deprecated_versions": []},
 		"account.ci_build_scan_stage": {"approved_versions": ["v2"], "deprecated_versions": ["v1"]},
@@ -66,19 +67,19 @@ test_non_build_step_allowed {
 }
 
 test_project_scope_template_denied {
-	inp := {"pipeline": {"identifier": "x", "template": {"templateRef": "my_own_build", "versionLabel": "v1"}}}
+	inp := {"pipeline": {"identifier": "x", "template": {"templateRef": "my_own_build", "versionLabel": "v1", "gitBranch": "release/v1"}}}
 	some m in deny with input as inp with data.catalog as cat
 	contains(m, "org/project scope")
 }
 
 test_org_scope_template_denied {
-	inp := {"pipeline": {"identifier": "x", "template": {"templateRef": "org.my_build", "versionLabel": "v1"}}}
+	inp := {"pipeline": {"identifier": "x", "template": {"templateRef": "org.my_build", "versionLabel": "v1", "gitBranch": "release/v1"}}}
 	some m in deny with input as inp with data.catalog as cat
 	contains(m, "org/project scope")
 }
 
 test_unknown_account_template_denied {
-	inp := {"pipeline": {"identifier": "x", "template": {"templateRef": "account.shiny_new_build", "versionLabel": "v1"}}}
+	inp := {"pipeline": {"identifier": "x", "template": {"templateRef": "account.shiny_new_build", "versionLabel": "v1", "gitBranch": "release/v1"}}}
 	some m in deny with input as inp with data.catalog as cat
 	contains(m, "not in the approved catalog")
 }
@@ -90,19 +91,19 @@ test_missing_version_denied {
 }
 
 test_floating_version_denied {
-	inp := {"pipeline": {"identifier": "x", "template": {"templateRef": "account.main_promotion_pipeline", "versionLabel": "Stable"}}}
+	inp := {"pipeline": {"identifier": "x", "template": {"templateRef": "account.main_promotion_pipeline", "versionLabel": "Stable", "gitBranch": "release/v1"}}}
 	some m in deny with input as inp with data.catalog as cat
 	contains(m, "not an approved pinned version")
 }
 
 test_runtime_input_version_denied {
-	inp := {"pipeline": {"identifier": "x", "template": {"templateRef": "account.main_promotion_pipeline", "versionLabel": "<+input>"}}}
+	inp := {"pipeline": {"identifier": "x", "template": {"templateRef": "account.main_promotion_pipeline", "versionLabel": "<+input>", "gitBranch": "release/v1"}}}
 	some m in deny with input as inp with data.catalog as cat
 	contains(m, "not an approved pinned version")
 }
 
 test_deprecated_version_denied_with_migrate_hint {
-	inp := {"pipeline": {"identifier": "x", "stages": [{"stage": {"identifier": "Build", "template": {"templateRef": "account.ci_build_scan_stage", "versionLabel": "v1"}}}]}}
+	inp := {"pipeline": {"identifier": "x", "stages": [{"stage": {"identifier": "Build", "template": {"templateRef": "account.ci_build_scan_stage", "versionLabel": "v1", "gitBranch": "release/v1"}}}]}}
 	msgs := {m | some m in deny with input as inp with data.catalog as cat}
 	count(msgs) == 1
 	some m in msgs
@@ -111,15 +112,15 @@ test_deprecated_version_denied_with_migrate_hint {
 
 test_stage_templates_pinned_to_approved_pass {
 	inp := {"pipeline": {"identifier": "x", "stages": [
-		{"stage": {"identifier": "Build", "template": {"templateRef": "account.ci_build_scan_stage", "versionLabel": "v2"}}},
-		{"stage": {"identifier": "Deploy", "template": {"templateRef": "account.deploy_k8s_stage", "versionLabel": "v1"}}},
+		{"stage": {"identifier": "Build", "template": {"templateRef": "account.ci_build_scan_stage", "versionLabel": "v2", "gitBranch": "release/v1"}}},
+		{"stage": {"identifier": "Deploy", "template": {"templateRef": "account.deploy_k8s_stage", "versionLabel": "v1", "gitBranch": "release/v1"}}},
 	]}}
 	count(deny) == 0 with input as inp with data.catalog as cat
 }
 
 test_unapproved_step_template_inside_stage_denied {
 	inp := {"pipeline": {"identifier": "x", "stages": [{"stage": {"identifier": "Odd", "type": "Custom", "spec": {"execution": {"steps": [
-		{"step": {"identifier": "s", "template": {"templateRef": "account.curl_pipe_bash", "versionLabel": "v1"}}},
+		{"step": {"identifier": "s", "template": {"templateRef": "account.curl_pipe_bash", "versionLabel": "v1", "gitBranch": "release/v1"}}},
 	]}}}}]}}
 	some m in deny with input as inp with data.catalog as cat
 	contains(m, "step 's'")
@@ -146,4 +147,16 @@ test_pipeline_tag_cannot_grant_exemption {
 	inp := {"pipeline": {"identifier": "sneaky", "tags": {"policy-exempt": "true"}, "stages": [{"stage": {"identifier": "Build", "type": "CI"}}]}}
 	some m in deny with input as inp with data.catalog as cat
 	contains(m, "inline CI stage")
+}
+
+test_missing_git_branch_denied {
+	inp := {"pipeline": {"identifier": "x", "template": {"templateRef": "account.main_promotion_pipeline", "versionLabel": "v1"}}}
+	some m in deny with input as inp with data.catalog as cat
+	contains(m, "without gitBranch")
+}
+
+test_other_git_branch_denied {
+	inp := {"pipeline": {"identifier": "x", "template": {"templateRef": "account.main_promotion_pipeline", "versionLabel": "v1", "gitBranch": "feature/my-hack"}}}
+	some m in deny with input as inp with data.catalog as cat
+	contains(m, "without gitBranch")
 }

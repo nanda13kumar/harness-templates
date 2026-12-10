@@ -38,6 +38,7 @@ template:
               template:
                 templateRef: account.temp_namespace_prepare
                 versionLabel: v1
+                gitBranch: release/v1
                 templateInputs:
                   type: ShellScript
                   spec:
@@ -74,6 +75,7 @@ template:
               template:
                 templateRef: account.http_smoke_test
                 versionLabel: v1
+                gitBranch: release/v1
                 templateInputs:
                   type: ShellScript
                   spec:
@@ -93,6 +95,7 @@ template:
               template:
                 templateRef: account.publish_app_urls
                 versionLabel: v1
+                gitBranch: release/v1
                 templateInputs:
                   type: ShellScript
                   spec:
