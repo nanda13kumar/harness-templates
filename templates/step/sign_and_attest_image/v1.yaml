@@ -1,0 +1,89 @@
+# Locked CI step: sign the image that was built AND scanned, and attach its evidence.
+# Run it AFTER the scan step (OPA policy 5 enforces the order): a signature then means "this exact digest was
+# built by this pipeline and passed the scan", which is what the CD stages and the cluster check later.
+#
+# What it does, in order:
+#   1. reads the digest recorded by multiarch_docker_build_push v3 (.supply-chain/<TARGET>.digest)
+#   2. asks the registry what the tag points to NOW and fails if that is a different digest (tag moved
+#      between build and sign, i.e. the thing that was scanned may not be the thing that would be signed)
+#   3. cosign sign       the DIGEST (never the tag) with the private key
+#   4. syft -> cosign attest  an SPDX SBOM for the digest
+#   5. cosign attest     a "scan passed" statement (scanner, threshold, run, digest) for the digest
+# Signatures and attestations are stored in the registry next to the image, so nothing else is needed to verify.
+#
+# Tools are downloaded at a PINNED version and checked against a pinned SHA-256, so a compromised download
+# fails the build instead of running with the signing key in its environment.
+# Secrets: COSIGN_PRIVATE_KEY and COSIGN_PASSWORD are read by cosign from the environment (env://), they are
+# never written to disk or echoed. Key setup: scripts/supply-chain-keys.sh in the harness-demo repo.
+template:
+  name: Sign and Attest Image
+  identifier: sign_and_attest_image
+  versionLabel: v1
+  type: Step
+  tags:
+    category: security
+  spec:
+    type: Run
+    timeout: 15m
+    spec:
+      shell: Bash
+      envVariables:
+        IMAGE: <+input>               # e.g. docker.io/<user>/<repo>
+        TAG: <+input>                 # same TAG input as the build step
+        TARGET: <+input>              # Dockerfile stage / matrix value: ubuntu | centos
+        COSIGN_PRIVATE_KEY: <+input>  # pass <+secrets.getValue("account.cosign_private_key")>
+        COSIGN_PASSWORD: <+input>     # pass <+secrets.getValue("account.cosign_password")>
+        SCAN_TOOL: <+input>           # e.g. aqua-trivy
+        SCAN_FAIL_ON: <+input>        # threshold the scan step enforced, e.g. critical
+        RUN_ID: <+input>              # pass <+pipeline.executionId>
+        RUN_NUMBER: <+input>          # pass <+pipeline.sequenceId>
+        PIPELINE_ID: <+input>         # pass <+pipeline.identifier>
+      command: |
+        set -euo pipefail
+        COSIGN_VERSION="${COSIGN_VERSION:-2.6.6}"; SYFT_VERSION="${SYFT_VERSION:-1.58.0}"
+        TOOLS="$(mktemp -d)"; trap 'rm -rf "${TOOLS}"' EXIT
+
+        # ---- pinned, checksum-verified tool install -------------------------------------------------------
+        case "$(uname -s)-$(uname -m)" in
+          Linux-x86_64)  OSARCH=linux_amd64; COSIGN_SHA=5fa3aa8eb78b8bdb29f129ee080a7581b411fa2240e270174f8b0ce18ef78905; SYFT_SHA=8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8 ;;
+          Linux-aarch64|Linux-arm64) OSARCH=linux_arm64; COSIGN_SHA=542d347f063b024a68bdf6f84927f5093b9684c843021a04b0ecdf2fef9e39d7; SYFT_SHA=3d9c44f7ce58599d3bd81461dfec1db79d0df5590485376831b079896448b1e2 ;;
+          *) if [ -n "${COSIGN_BIN:-}" ] && [ -n "${SYFT_BIN:-}" ]; then OSARCH=preinstalled; else echo "unsupported platform $(uname -sm)"; exit 1; fi ;;
+        esac
+        sha256_of() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+        fetch_checked() {   # fetch_checked <url> <sha256> <dest>
+          curl -fsSL --retry 3 --max-time 120 -o "$3" "$1"
+          [ "$(sha256_of "$3")" = "$2" ] || { echo "CHECKSUM MISMATCH for $1: refusing to run it"; exit 1; }
+        }
+        if [ "${OSARCH}" != "preinstalled" ]; then
+          fetch_checked "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-${OSARCH/_/-}" "${COSIGN_SHA}" "${TOOLS}/cosign"
+          fetch_checked "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_${OSARCH}.tar.gz" "${SYFT_SHA}" "${TOOLS}/syft.tgz"
+          tar -xzf "${TOOLS}/syft.tgz" -C "${TOOLS}" syft
+          chmod +x "${TOOLS}/cosign" "${TOOLS}/syft"
+          COSIGN_BIN="${TOOLS}/cosign"; SYFT_BIN="${TOOLS}/syft"
+        fi
+
+        # ---- the tag must still point at what was built ---------------------------------------------------
+        FULL_TAG="${IMAGE}:${TAG}-${TARGET}"
+        BUILT="$(cat ".supply-chain/${TARGET}.digest")"
+        NOW="$(docker buildx imagetools inspect "${FULL_TAG}" --format '{{.Manifest.Digest}}')"
+        echo "built:    ${BUILT}"; echo "registry: ${NOW}"
+        [ -n "${BUILT}" ] && [ "${BUILT}" = "${NOW}" ] \
+          || { echo "REFUSING TO SIGN: ${FULL_TAG} no longer points at the digest this run built"; exit 1; }
+        REF="${IMAGE}@${BUILT}"
+
+        # ---- sign the digest, then attach SBOM and scan evidence ------------------------------------------
+        "${COSIGN_BIN}" sign --yes --key env://COSIGN_PRIVATE_KEY \
+          -a "pipeline=${PIPELINE_ID}" -a "run=${RUN_ID}" -a "build=${RUN_NUMBER}" "${REF}"
+
+        "${SYFT_BIN}" "${REF}" -o "spdx-json=${TOOLS}/sbom.spdx.json" -q
+        "${COSIGN_BIN}" attest --yes --key env://COSIGN_PRIVATE_KEY --type spdxjson --predicate "${TOOLS}/sbom.spdx.json" "${REF}"
+
+        cat > "${TOOLS}/scan.json" <<EOF
+        {"scanner":"${SCAN_TOOL}","failOnSeverity":"${SCAN_FAIL_ON}","result":"passed","pipeline":"${PIPELINE_ID}","run":"${RUN_ID}","build":"${RUN_NUMBER}","digest":"${BUILT}"}
+        EOF
+        "${COSIGN_BIN}" attest --yes --key env://COSIGN_PRIVATE_KEY \
+          --type "https://harness-demo.dev/attestations/scan-passed/v1" --predicate "${TOOLS}/scan.json" "${REF}"
+        echo "SIGNED AND ATTESTED ${REF}"
+        SIGNED_REF="${REF}"
+      outputVariables:
+        - name: SIGNED_REF

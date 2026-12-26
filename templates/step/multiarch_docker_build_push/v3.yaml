@@ -1,0 +1,70 @@
+# Reusable CI step (v3): build one Dockerfile target for several CPU architectures with
+# docker buildx and push one multi-arch manifest list. Produces ${IMAGE}:${TAG}-${TARGET}.
+#
+# v3 vs v2: records the DIGEST of the manifest list it just pushed. The digest is the real identity of the
+# image (a tag can be re-pushed, a digest cannot change). It is
+#   1. written to .supply-chain/<TARGET>.digest in the workspace, so the later sign_and_attest_image step can
+#      prove the tag still points at the bytes that were built (a matrix step's outputs are awkward to read
+#      from a sibling matrix step, a file in the shared workspace is not), and
+#   2. exposed as output variables IMAGE_DIGEST and IMAGE_REF_DIGEST (image@sha256:...).
+#
+# v2 vs v1: no QEMU/builder/login setup (run the buildx_prepare template once before, so several
+# of these steps can run in PARALLEL), and a registry layer cache so unchanged layers are reused
+# across runs. The cache lives in ${CACHE_REF}-${TARGET}.
+template:
+  name: Multi-Arch Docker Build and Push
+  identifier: multiarch_docker_build_push
+  versionLabel: v3
+  type: Step
+  tags:
+    category: build
+  spec:
+    type: Run
+    timeout: 30m
+    spec:
+      shell: Bash
+      envVariables:
+        IMAGE: <+input>              # e.g. docker.io/<user>/<repo>
+        TAG: <+input>                # e.g. <app>-<+pipeline.sequenceId>
+        TARGET: <+input>             # Dockerfile stage: ubuntu | centos
+        PLATFORMS: <+input>          # e.g. linux/amd64,linux/arm64
+        CONTEXT: <+input>            # build context folder in the repo
+        MVN_ARGS: <+input>           # passed to the Maven build stage
+        BUILDER: <+input>            # builder created by buildx_prepare
+        CACHE_REF: <+input>          # e.g. docker.io/<user>/<repo>:buildcache
+      command: |
+        set -euo pipefail
+        FULL_TAG="${IMAGE}:${TAG}-${TARGET}"
+        CACHE="${CACHE_REF}-${TARGET}"
+        docker buildx inspect "${BUILDER}" >/dev/null 2>&1 \
+          || { echo "Builder '${BUILDER}' not found: run the buildx_prepare template first"; exit 1; }
+        echo "Building ${FULL_TAG} for ${PLATFORMS} (cache: ${CACHE})"
+
+        # --cache-from on a first run (no cache image yet) only warns; it is not an error
+        docker buildx build \
+          --builder "${BUILDER}" \
+          --platform "${PLATFORMS}" \
+          --target "${TARGET}" \
+          --build-arg MVN_ARGS="${MVN_ARGS}" \
+          --cache-from "type=registry,ref=${CACHE}" \
+          --cache-to "type=registry,ref=${CACHE},mode=max,image-manifest=true,oci-mediatypes=true" \
+          -t "${FULL_TAG}" \
+          --push "${CONTEXT}"
+
+        # Show the per-architecture digests in the build log
+        docker buildx imagetools inspect "${FULL_TAG}"
+
+        # Digest of the manifest list that the registry now serves under the tag. Read back from the registry
+        # (not from the local build) so it is exactly what a later pull of the tag would receive.
+        IMAGE_DIGEST="$(docker buildx imagetools inspect "${FULL_TAG}" --format '{{.Manifest.Digest}}')"
+        [[ "${IMAGE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] \
+          || { echo "Could not read a sha256 digest for ${FULL_TAG} (got '${IMAGE_DIGEST}')"; exit 1; }
+        mkdir -p .supply-chain
+        printf '%s\n' "${IMAGE_DIGEST}" > ".supply-chain/${TARGET}.digest"
+        echo "Built ${FULL_TAG} = ${IMAGE}@${IMAGE_DIGEST}"
+        IMAGE_REF="${FULL_TAG}"
+        IMAGE_REF_DIGEST="${IMAGE}@${IMAGE_DIGEST}"
+      outputVariables:
+        - name: IMAGE_REF
+        - name: IMAGE_DIGEST
+        - name: IMAGE_REF_DIGEST

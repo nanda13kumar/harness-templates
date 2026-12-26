@@ -83,10 +83,29 @@
 
         ]
       },
+      "account.sign_and_attest_image": {
+        "type": "Step",
+        "approved_versions": [
+          "v1"
+        ],
+        "deprecated_versions": [
+
+        ]
+      },
+      "account.verify_image_signature": {
+        "type": "Step",
+        "approved_versions": [
+          "v1"
+        ],
+        "deprecated_versions": [
+
+        ]
+      },
       "account.multiarch_docker_build_push": {
         "type": "Step",
         "approved_versions": [
-          "v2"
+          "v2",
+          "v3"
         ],
         "deprecated_versions": [
 

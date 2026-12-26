@@ -1,0 +1,101 @@
+# Locked CD step: refuse to deploy an image this pipeline did not build, scan and sign. Run it FIRST in every
+# deployment stage, before the first deploy step (OPA policy 5 enforces this).
+#
+# What it does:
+#   1. cosign verify the tag with the PUBLIC key. cosign resolves the tag to a digest and checks the signature
+#      for that digest, so a tag that was re-pushed after signing has no valid signature and fails here.
+#   2. checks the SBOM attestation and the "scan passed" attestation exist for that digest, and that the scan
+#      attestation says result=passed
+#   3. if EXPECTED_DIGEST is given (production), it must equal the digest found: production runs exactly the
+#      bytes that staging approved, even if the tag moved in between
+#   4. outputs IMAGE_DIGEST and IMAGE_REF_DIGEST (image@sha256:...). The manifests deploy THAT reference, so
+#      the cluster pulls by digest and a later tag move changes nothing.
+# Runs on the delegate. cosign is downloaded at a pinned version and checked against a pinned SHA-256.
+template:
+  name: Verify Image Signature
+  identifier: verify_image_signature
+  versionLabel: v1
+  type: Step
+  tags:
+    category: verify
+  spec:
+    type: ShellScript
+    timeout: 5m
+    spec:
+      shell: Bash
+      onDelegate: true
+      source:
+        type: Inline
+        spec:
+          script: |
+            set -euo pipefail
+            COSIGN_VERSION="${COSIGN_VERSION:-2.6.6}"
+            # The delegate's home directory may be read-only: keep cosign's TUF trust cache in a private temp dir
+            TUF_ROOT="$(mktemp -d)"; export TUF_ROOT; trap 'rm -rf "${TUF_ROOT}"' EXIT
+            SCAN_PREDICATE="https://harness-demo.dev/attestations/scan-passed/v1"
+
+            if [ -z "${COSIGN_BIN:-}" ]; then
+              TOOLS="$(mktemp -d)"; trap 'rm -rf "${TOOLS}" "${TUF_ROOT}"' EXIT
+              case "$(uname -m)" in
+                x86_64)        PLAT=amd64; COSIGN_SHA=5fa3aa8eb78b8bdb29f129ee080a7581b411fa2240e270174f8b0ce18ef78905 ;;
+                aarch64|arm64) PLAT=arm64; COSIGN_SHA=542d347f063b024a68bdf6f84927f5093b9684c843021a04b0ecdf2fef9e39d7 ;;
+                *) echo "unsupported architecture $(uname -m)"; exit 1 ;;
+              esac
+              curl -fsSL --retry 3 --max-time 120 -o "${TOOLS}/cosign" \
+                "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-${PLAT}"
+              GOT="$(sha256sum "${TOOLS}/cosign" | cut -d' ' -f1)"
+              [ "${GOT}" = "${COSIGN_SHA}" ] || { echo "CHECKSUM MISMATCH for cosign: refusing to run it"; exit 1; }
+              chmod +x "${TOOLS}/cosign"; COSIGN_BIN="${TOOLS}/cosign"
+            fi
+            export COSIGN_PUBLIC_KEY
+
+            REF="${IMAGE}:${TAG}"
+            echo "Verifying ${REF}"
+            # 1. signature. Output is a JSON array; the signed digest is in critical.image.docker-manifest-digest
+            SIG="$("${COSIGN_BIN}" verify --key env://COSIGN_PUBLIC_KEY "${REF}")" \
+              || { echo "NOT VERIFIED: ${REF} has no valid signature from the pipeline key"; exit 1; }
+            DIGEST="$(printf '%s' "${SIG}" | grep -o '"docker-manifest-digest":"sha256:[0-9a-f]\{64\}"' | head -1 | grep -o 'sha256:[0-9a-f]\{64\}')"
+            [ -n "${DIGEST}" ] || { echo "could not read the signed digest from cosign output"; exit 1; }
+            echo "signature OK, digest ${DIGEST}"
+
+            # 2. evidence, checked against the digest (not the tag)
+            PINNED="${IMAGE}@${DIGEST}"
+            "${COSIGN_BIN}" verify-attestation --key env://COSIGN_PUBLIC_KEY --type spdxjson "${PINNED}" >/dev/null \
+              || { echo "NOT VERIFIED: no valid SBOM attestation for ${PINNED}"; exit 1; }
+            ATT="$("${COSIGN_BIN}" verify-attestation --key env://COSIGN_PUBLIC_KEY --type "${SCAN_PREDICATE}" "${PINNED}")" \
+              || { echo "NOT VERIFIED: no valid scan attestation for ${PINNED}"; exit 1; }
+            # the statement is base64 inside the DSSE envelope; first line = first attestation
+            PAYLOAD="$(printf '%s' "${ATT}" | head -1 | sed -n 's/.*"payload":"\([^"]*\)".*/\1/p' | base64 -d 2>/dev/null || true)"
+            printf '%s' "${PAYLOAD}" | grep -q '"result":"passed"' \
+              || { echo "NOT VERIFIED: scan attestation does not say result=passed"; exit 1; }
+            echo "SBOM and scan attestations OK"
+
+            # 3. promote the same artifact: production must match what staging approved
+            if [ -n "${EXPECTED_DIGEST:-}" ] && [ "${EXPECTED_DIGEST}" != "${DIGEST}" ]; then
+              echo "DIGEST MISMATCH: expected ${EXPECTED_DIGEST} (approved in staging) but ${REF} is now ${DIGEST}"
+              exit 1
+            fi
+
+            IMAGE_DIGEST="${DIGEST}"
+            IMAGE_REF_DIGEST="${PINNED}"
+            echo "VERIFIED. Deploying ${IMAGE_REF_DIGEST}"
+      environmentVariables:
+        - name: IMAGE
+          type: String
+          value: <+input>              # e.g. docker.io/<user>/<repo>
+        - name: TAG
+          type: String
+          value: <+input>              # full tag, e.g. 1.0.0-12-ubuntu
+        - name: COSIGN_PUBLIC_KEY
+          type: String
+          value: <+input>              # pass <+secrets.getValue("account.cosign_public_key")>
+        - name: EXPECTED_DIGEST
+          type: String
+          value: <+input>              # "" in staging; staging's IMAGE_DIGEST in production
+      outputVariables:
+        - name: IMAGE_DIGEST
+          type: String
+          value: IMAGE_DIGEST
+        - name: IMAGE_REF_DIGEST
+          type: String
+          value: IMAGE_REF_DIGEST

@@ -9,8 +9,10 @@ What every build gets by using `account.ci_build_scan_stage`:
 |---|---|
 | Policy gate: pipelines may only build through approved, pinned templates | `step/pipeline_policy_gate` (first step) |
 | Mandatory unit tests (fail the build) | `step/maven_unit_tests` |
-| Mandatory multi-arch image (linux/amd64 + linux/arm64) | `step/multiarch_docker_build_push` |
+| Mandatory multi-arch image (linux/amd64 + linux/arm64); v3 also records the pushed digest | `step/multiarch_docker_build_push` |
 | Mandatory Trivy scan of every image, fails on CRITICAL, no skip switch | `step/trivy_image_scan` |
+| The scanned image is signed by digest, with an SBOM and a scan attestation | `step/sign_and_attest_image` |
+| CD refuses an image that is unsigned, re-tagged or not the one staging approved | `step/verify_image_signature` |
 
 ## Layout
 
@@ -52,6 +54,7 @@ docs/                              ADOPTING.md (app teams), OPERATING.md (platfo
 
 ```
 scripts/test-policies.sh        # opa unit tests + good/bad fixture pipelines  (needs Docker or opa+yq)
+tests/supply-chain/test-sign-verify.sh   # sign/verify templates vs a local registry (needs Docker, cosign, syft)
 ruby scripts/validate-templates.rb
 scripts/check-pipelines.sh path/to/repo/.harness
 ```
