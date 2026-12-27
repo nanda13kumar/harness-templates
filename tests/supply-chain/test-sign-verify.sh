@@ -6,7 +6,7 @@
 # Nothing leaves this machine and no Harness run is started.
 #
 # Tools: COSIGN_BIN and SYFT_BIN (paths) or cosign/syft on PATH. Docker is needed for the registry.
-# Usage: tests/supply-chain/test-sign-verify.sh
+# Usage: tests/supply-chain/test-sign-verify.sh        (VERIFY_VERSION=v1|v2 picks the verify template, default v2)
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 COSIGN_BIN="${COSIGN_BIN:-$(command -v cosign || true)}"; SYFT_BIN="${SYFT_BIN:-$(command -v syft || true)}"
@@ -18,7 +18,8 @@ cleanup() { [[ -n "${CID}" ]] && docker rm -f "${CID}" >/dev/null 2>&1; rm -rf "
 
 # --- pull a template's script out of its YAML (the SAME text Harness would run)
 sign_cmd()   { ruby -ryaml -e 'puts YAML.load_file(ARGV[0])["template"]["spec"]["spec"]["command"]' "$HERE/templates/step/sign_and_attest_image/v1.yaml" > "$WORK/sign.sh"; }
-verify_cmd() { ruby -ryaml -e 'puts YAML.load_file(ARGV[0])["template"]["spec"]["spec"]["source"]["spec"]["script"]' "$HERE/templates/step/verify_image_signature/v1.yaml" > "$WORK/verify.sh"; }
+VERIFY_VERSION="${VERIFY_VERSION:-v2}"
+verify_cmd() { ruby -ryaml -e 'puts YAML.load_file(ARGV[0])["template"]["spec"]["spec"]["source"]["spec"]["script"]' "$HERE/templates/step/verify_image_signature/${VERIFY_VERSION}.yaml" > "$WORK/verify.sh"; }
 sign_cmd; verify_cmd
 
 pass=0; failn=0
@@ -53,6 +54,7 @@ run_verify() {   # run_verify <full tag> <public key> [expected digest]
   env IMAGE="$IMAGE" TAG="$1" COSIGN_PUBLIC_KEY="$2" EXPECTED_DIGEST="${3:-}" bash "$WORK/verify.sh"
 }
 
+echo "(verify template ${VERIFY_VERSION})"
 echo "== happy path"
 D1="$(push_image 1.0.0-1-ubuntu one)"; mkdir -p "$WORK/.supply-chain"; echo "$D1" > "$WORK/.supply-chain/ubuntu.digest"
 check "sign a freshly built image"                 pass run_sign 1.0.0-1 ubuntu

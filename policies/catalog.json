@@ -95,7 +95,8 @@
       "account.verify_image_signature": {
         "type": "Step",
         "approved_versions": [
-          "v1"
+          "v1",
+          "v2"
         ],
         "deprecated_versions": [
 
